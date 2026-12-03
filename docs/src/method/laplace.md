@@ -36,7 +36,7 @@ The densities carry their edge behavior through the basis. `𝒮` takes a densit
 rounding for every mode in the retained range. For general data, the error is the truncation error of ``g``'s PSH
 series, which decreases exponentially when ``g`` is smooth.
 
-On an ellipse or a conformally mapped domain, the same operators are matrices in coefficient space instead of
+On an ellipse or a mapped domain, the same operators are matrices in coefficient space instead of
 diagonals; see [Non-circular domains](@ref method-domains).
 
 ## The Poisson problem

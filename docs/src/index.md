@@ -24,8 +24,8 @@ edge. The package uses this to provide:
 - **Stokes flow in the plane.** The single layer of in-plane Stokes flow on a surface between two fluids, its
   inverse, and the mobility problem of one rigid body: the velocity and rotation rate under given forces, torque
   and background flow.
-- **Non-circular domains.** Ellipses, by an affine map of the disk, and domains bounded by a smooth curve, by a
-  harmonic or conformal map (experimental). The singular part of each operator stays the disk's, so the accuracy is still spectral.
+- **Non-circular domains.** Ellipses, by an affine map of the disk, and domains bounded by a smooth curve, by the
+  Winslow map (experimental). The singular part of each operator stays the disk's, so the accuracy is still spectral.
 - **Many-body suspensions.** Mobility problems for many disks or ellipses at once, solved with GMRES. The
   interactions between bodies are summed by Ewald splitting with NUFFTs or by FMM, and corrected by a closed form
   where bodies come close.
@@ -48,7 +48,7 @@ integral(f[1], D)                   # its drag: 16/3 under a stress-free surface
 
 | | |
 |:--|:--|
-| Discretizations | `disk(Mℓ, Mₘ)`, `ellipse(a, b, Mℓ, Mₘ)`, `domain(γ, Mℓ, Mₘ)` (a harmonic or conformal map from samples of the boundary; experimental) |
+| Discretizations | `disk(Mℓ, Mₘ)`, `ellipse(a, b, Mℓ, Mₘ)`, `domain(γ, Mℓ, Mₘ)` (the Winslow map from samples of the boundary; experimental) |
 | Basis | `ylm`, `λlm`, `Nlm`; transforms `psh` and `ipsh` (even or odd parity), `upsample`, `trace`, `integral` |
 | Laplace | single layer `𝒮`, hypersingular `𝒩`, their inverses, `𝒮𝒩⁻¹`; Poisson `Δ⁻¹`; volume potentials `𝒱`, `𝒯_vol`, `ℬ`, `𝒯`; shape derivatives `δ𝒮`, `δ𝒩`, `δ𝒱`, `δℬ` |
 | Differential operators | `∂ζ`, `∂ζ̄`, `∂x`, `∂y`, `grad`, `div`, `lap`, `∂n` (on the disk) |
@@ -62,4 +62,4 @@ integral(f[1], D)                   # its drag: 16/3 under a stress-free surface
 - [Method](@ref "Method overview"): the basis, the Laplace and Stokes operators, the maps to other domains, the
   suspension solver, and the limits.
 - [Examples](@ref): scripts that solve against exact solutions.
-- [API reference](@ref) and the [Code map](@ref): every function, and which feature runs it.
+- [API reference](@ref): every function.

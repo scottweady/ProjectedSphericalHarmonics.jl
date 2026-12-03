@@ -5,7 +5,7 @@ using LinearAlgebra
     Domain
 
 Discretization of a non-circular domain, the image of the unit disk under a map ``z = f(ζ)``:
-returned by `ellipse(a, b, Mℓ, Mₘ)` (an affine map) and `domain(γ, Mℓ, Mₘ)` (a harmonic or conformal map).
+returned by `ellipse(a, b, Mℓ, Mₘ)` (an affine map) and `domain(γ, Mℓ, Mₘ)` (the Winslow map by default).
 It wraps the `Disk` of the reference grid (its fields, such as `even` and `w`, are reachable from
 the `Domain`) and adds the mapped points `z`, the area weights `dz` (with the Jacobian of the map),
 and the operators of the domain as matrices in coefficient space (`K̂_S`, `K̂_N`, `K̂_G`). Functions
@@ -44,8 +44,8 @@ function factorization(Ω::Domain, M)
 end
 
 """
-    domain(γ, Mℓ, Mₘ; map=:auto)
-    domain(γ, M; map=:auto)
+    domain(γ, Mℓ, Mₘ)
+    domain(γ, M)
 
 Discretization of the inside of the closed curve `γ`, the image of the unit disk under a map
 ``z = F(ζ)`` with ``F(e^{it}) = γ(t)``.
@@ -54,21 +54,14 @@ Discretization of the inside of the closed curve `γ`, the image of the unit dis
 - `γ` : the curve, sampled at equispaced parameter values ``t``, counterclockwise
 - `Mℓ` : maximum radial degree
 - `Mₘ` : maximum azimuthal order
-- `map` : the map from the disk
-  - `:auto` (default): the harmonic map, or the Winslow map if the harmonic map folds (with a
-    message)
-  - `:harmonic`: the harmonic extension of the samples (see `harmonicmap`). The
-    parametrization of `γ` places the grid: the boundary point ``e^{it}`` of the disk goes to
-    ``γ(t)``. `γ = a cos t + i b sin t` gives the affine map of `ellipse`. One-to-one for convex
-    curves; a map that folds is an error. No hypersingular operator `𝒩`.
-  - `:winslow`: the Winslow (elliptic grid generation) map, whose inverse is harmonic (see
-    `winslowmap`). One-to-one for any smooth simply connected domain, so it handles non-convex
-    shapes on which the harmonic map folds, at a higher cost to build (seconds at `M = 16`). The
-    parametrization of `γ` places the grid, as for `:harmonic`. Strongly deformed shapes are an
-    error. No hypersingular operator `𝒩`.
-  - `:conformal`: the conformal map with ``F(0) = 0`` (see `conformalmap`), which ignores the
-    parametrization. The origin must be inside the curve (not checked). It crowds the grid for
-    elongated shapes: a 4:1 ellipse gives capacitance errors of about 40% at `M = 32`.
+
+The map is the Winslow (elliptic grid generation) map, whose inverse is harmonic (see `winslowmap`). It is one-to-one
+for any smooth simply connected domain. The parametrization of `γ` places the grid: the boundary point ``e^{it}`` of
+the disk goes to ``γ(t)``. `γ = a cos t + i b sin t` gives the affine map of `ellipse`. There is no hypersingular
+operator `𝒩`. Strongly deformed shapes converge slowly.
+
+`map = :harmonic` and `map = :conformal` choose older maps, kept for comparison. They should not be used: the harmonic
+map can fold on non-convex curves, and the conformal map is inaccurate on elongated shapes.
 
 # Returns
 - Domain containing discretization information. `Ω.f` is the map; `Ω.df` is ``F′`` for the
@@ -79,20 +72,14 @@ Discretization of the inside of the closed curve `γ`, the image of the unit dis
     dense (moderate `M` only), and suspensions of such bodies have no close evaluation. For
     ellipses, use `ellipse`.
 """
-function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:auto)
-  if map === :auto
-    Ω = _harmonic_domain(γ, Mℓ, Mₘ; onfold=:nothing)
-    Ω === nothing || return Ω
-    @info "domain: the harmonic map of γ folds; using the Winslow map (map = :winslow)"
-    return _winslow_domain(γ, Mℓ, Mₘ)
-  end
+function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow)
   map === :harmonic && return _harmonic_domain(γ, Mℓ, Mₘ)
   map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ)
   map === :conformal && return _conformal_domain(γ, Mℓ, Mₘ)
-  throw(ArgumentError("map must be :auto, :harmonic, :winslow or :conformal, not :$map"))
+  throw(ArgumentError("map must be :winslow, :harmonic or :conformal, not :$map"))
 end
 
-domain(γ, M::Int; map::Symbol=:auto) = domain(γ, M, M; map=map)
+domain(γ, M::Int; map::Symbol=:winslow) = domain(γ, M, M; map=map)
 
 function _conformal_domain(γ, Mℓ, Mₘ)
 
@@ -118,8 +105,8 @@ function _conformal_domain(γ, Mℓ, Mₘ)
 
 end
 
-# A harmonic map that folds is an ArgumentError, or nothing with onfold = :nothing (for map = :auto)
-function _harmonic_domain(γ, Mℓ, Mₘ; onfold=:throw)
+# A harmonic map that folds is an ArgumentError
+function _harmonic_domain(γ, Mℓ, Mₘ)
 
   F, α, β = harmonicmap(γ)
   D = disk(Mℓ, Mₘ)
@@ -129,7 +116,6 @@ function _harmonic_domain(γ, Mℓ, Mₘ; onfold=:throw)
   J = Float64[abs2(_harmonic_∂(α, x)) - abs2(_harmonic_∂̄(β, x)) for x in ζ]
   Jrim = minimum(abs2(_harmonic_∂(α, x)) - abs2(_harmonic_∂̄(β, x)) for x in cis.(range(0, 2π, 8 * length(vec(γ)) + 1)))
   if min(minimum(J), Jrim) <= 0
-    onfold === :nothing && return nothing
     throw(ArgumentError("the harmonic map of γ folds (its Jacobian reaches $(min(minimum(J), Jrim))): " *
                         "use map=:winslow, or reparametrize γ"))
   end
@@ -141,8 +127,7 @@ function _harmonic_domain(γ, Mℓ, Mₘ; onfold=:throw)
   Y, _ = _psh_factors(D)
   dw = vec(D.dw)
 
-  G = MappedKernels(D, _HarmonicMap(α, β), vec(J), Y, dw, even; name="harmonic map", onfold)
-  G === nothing && return nothing
+  G = MappedKernels(D, _HarmonicMap(α, β), vec(J), Y, dw, even; name="harmonic map")
   K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
 
   df(x) = (_harmonic_∂(α, x), _harmonic_∂̄(β, x))
@@ -434,7 +419,7 @@ function _harmonic_chebyshev(K, smax; H=_harmonic_H, nH=_nH(K))
   end
 end
 
-function MappedKernels(D, map, J, Y, dw, even; name="map", onfold=:throw)
+function MappedKernels(D, map, J, Y, dw, even; name="map")
 
   Nr, _, Nθ = size(Y)
   ζ = vec(D.ζ)
@@ -451,7 +436,6 @@ function MappedKernels(D, map, J, Y, dw, even; name="map", onfold=:throw)
     end
   end
   smax = maximum(μmax)
-  smax < 1 || onfold !== :nothing || return nothing
   smax < 1 || throw(ArgumentError("the $name of γ is too deformed (|μ| = $(sqrt(smax)) ≥ 1 between two grid points): " *
                                   "use a less deformed curve or another map"))
   smax = max(smax * (1 + 1e-12), 1e-8)

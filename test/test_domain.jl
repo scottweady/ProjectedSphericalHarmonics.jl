@@ -10,7 +10,7 @@ m = 1 - (b/a)^2
 γₑ = range(0, 2π, 128)[1:end-1] .|> θ -> a*cos(θ) + im*b*sin(θ)
 for (label, Ω, tolσ, tolF) in [("angle", ellipse(a, b, M), 1e-9, 1e-11),
                                ("conformal", domain(γₑ, M; map=:conformal), 1e-3, 1e-7),
-                               ("harmonic", domain(γₑ, M), 1e-9, 1e-11)]
+                               ("harmonic", domain(γₑ, M; map=:harmonic), 1e-9, 1e-11)]
 
   local x, y = real.(Ω.z), imag.(Ω.z)
 
@@ -64,7 +64,7 @@ end
 
 # A Domain factors each operator once; repeated solves reuse it
 let θ = range(0, 2π, 129)[1:end-1]
-  Ω = domain(1.5 .* cos.(θ) .+ im .* (sin.(θ) .+ 0.3 .* sin.(2θ)), 12)
+  Ω = domain(1.5 .* cos.(θ) .+ im .* (sin.(θ) .+ 0.3 .* sin.(2θ)), 12; map=:harmonic)
   f = 𝒮_st⁻¹((1.0, 0.0), Ω)
   F = PSH.factorization(Ω, Ω.K̂_G)
   f2 = 𝒮_st⁻¹((1.0, 0.0), Ω)
@@ -119,13 +119,13 @@ let a = 2.0, b = 0.5, t = 2π .* (0 : 255) ./ 256
   dragerr(Ω) = abs(integral(𝒮_st⁻¹((1.0, 0.0), Ω)[1], Ω) - Fex) / Fex
 
   # γ = a cos t + i b sin t: the affine map, the operators of `ellipse`
-  Ω, Ωe = domain(a .* cos.(t) .+ im .* b .* sin.(t), 16), ellipse(a, b, 16)
+  Ω, Ωe = domain(a .* cos.(t) .+ im .* b .* sin.(t), 16; map=:harmonic), ellipse(a, b, 16)
   check("  harmonic K̂_S vs ellipse (4:1): ", relerr(Ω.K̂_S, Ωe.K̂_S), 1e-12)
   check("  harmonic K̂_G vs ellipse (4:1): ", maximum(relerr(Ω.K̂_G[k], Ωe.K̂_G[k]) for k in eachindex(Ωe.K̂_G)), 1e-12)
 
   # Another parametrization: a map that is not affine, converging spectrally (the conformal map is off by ~40%)
   s = t .+ 0.2 .* sin.(2t)
-  Ω = domain(a .* cos.(s) .+ im .* b .* sin.(s), 24)
+  Ω = domain(a .* cos.(s) .+ im .* b .* sin.(s), 24; map=:harmonic)
   check("  harmonic capacitance, 4:1 ellipse, reparametrized, M = 24: ", caperr(Ω), 1e-11)
   check("  harmonic drag, 4:1 ellipse, reparametrized, M = 24: ", dragerr(Ω), 1e-10)
 end
@@ -134,8 +134,8 @@ end
 let t = 2π .* (0 : 255) ./ 256, curve(s) = (1 + 0.15cos(3s)) * cis(s)
   cap(Ω) = integral(𝒮⁻¹(1.0, Ω), Ω)
   drag(Ω) = integral(𝒮_st⁻¹((1.0, 0.0), Ω)[1], Ω)
-  Ωc, Ωh = domain(curve.(t), 32; map=:conformal), domain(curve.(t), 24)
-  Ωh2 = domain(curve.(t .+ 0.2 .* sin.(t)), 24)
+  Ωc, Ωh = domain(curve.(t), 32; map=:conformal), domain(curve.(t), 24; map=:harmonic)
+  Ωh2 = domain(curve.(t .+ 0.2 .* sin.(t)), 24; map=:harmonic)
   check("  harmonic vs conformal, three-lobed capacitance: ", abs(cap(Ωh) - cap(Ωc)) / abs(cap(Ωc)), 1e-10)
   check("  harmonic vs conformal, three-lobed drag: ", abs(drag(Ωh) - drag(Ωc)) / abs(drag(Ωc)), 1e-10)
   check("  harmonic, two parametrizations, three-lobed capacitance: ", abs(cap(Ωh2) - cap(Ωh)) / abs(cap(Ωh)), 1e-10)
@@ -172,17 +172,14 @@ let t = 2π .* (0 : 255) ./ 256
 
   # The bean, against the harmonic map
   bean(s) = (1.2cos(s) - 0.15cos(2s)) + im * (0.8sin(s) + 0.45sin(s)^2 * (1 - cos(s)))
-  Ωw, Ωh = domain(bean.(t), 16; map=:winslow), domain(bean.(t), 24)
+  Ωw, Ωh = domain(bean.(t), 16; map=:winslow), domain(bean.(t), 24; map=:harmonic)
   check("  Winslow vs harmonic, bean capacitance: ", abs(cap(Ωw) - cap(Ωh)) / abs(cap(Ωh)), 1e-8)
   check("  Winslow vs harmonic, bean drag: ", abs(drag(Ωw) - drag(Ωh)) / abs(drag(Ωh)), 1e-8)
 
-  # A chiral pinwheel, on which the harmonic map folds: against M = 32 (capacitance, drag, torque). The default map
-  # (:auto) falls back to the Winslow map there, and keeps the harmonic map where it does not fold
+  # A chiral pinwheel, on which the harmonic map folds: against M = 32 (capacitance, drag, torque)
   @test_throws ArgumentError domain(pinwheel.(t), 16; map=:harmonic)
-  Ωa = @test_logs (:info, r"Winslow") domain(pinwheel.(t), 12)
-  @test getfield(Ωa, :K_S).map isa PSH._TabulatedDD
-  @test Ωa.K̂_S ≈ domain(pinwheel.(t), 12; map=:winslow).K̂_S
-  @test getfield(@test_logs(domain(bean.(t), 12)), :K_S).map isa PSH._HarmonicMap
+  # The default map is the Winslow map
+  @test getfield(domain(bean.(t), 12), :K_S).map isa PSH._TabulatedDD
   Ω = domain(pinwheel.(t), 24; map=:winslow)
   ref = (8.7611126079, 5.8769088666, 7.9022226086)
   check("  Winslow pinwheel, M = 24 vs M = 32: ",

@@ -78,7 +78,7 @@ end
 
 # A disk-shaped domain (harmonic map, the identity) and the circular ellipse: 𝒱(1) = (r² - 1)/4, 𝒱(r²) = (r⁴ - 1)/16
 let t = 2π .* (0 : 127) ./ 128, M = 12
-  Ωh, Ωe, D = domain(cis.(t), M), ellipse(1.0, 1.0, M), disk(M)
+  Ωh, Ωe, D = domain(cis.(t), M; map=:harmonic), ellipse(1.0, 1.0, M), disk(M)
   r² = abs2.(D.z)
   check("  𝒱(1), 𝒱(r²) on a disk-shaped domain: ",
         max(maximum(abs, 𝒱(1, Ωh) .- (r² .- 1) ./ 4), maximum(abs, 𝒱(r², Ωh) .- (r².^2 .- 1) ./ 16)), 1e-13)
