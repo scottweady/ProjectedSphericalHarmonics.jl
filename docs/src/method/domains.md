@@ -38,7 +38,7 @@ The ellipse also stores the Fourier coefficients of ``A_0`` (`Ω.ext`, an `Ellip
 
 !!! warning "Experimental"
     Mapped domains (`domain`) are experimental: their accuracy and interface may change. Their operators are
-    dense, and there is no close evaluation between bodies. For ellipses, use `ellipse`.
+    dense. For ellipses, use `ellipse`.
 
 `domain(γ, Mℓ, Mₘ)` discretizes the inside of a closed curve, the image of the disk under the Winslow map ``F``, with
 ``F(e^{it}) = \gamma(t)``. `γ` is the curve sampled at equispaced parameter values, counterclockwise.
@@ -118,5 +118,5 @@ coefficient matrices. At ``M = 16`` the bean of the tests builds in 0.6 s and th
 threads). The grid operators `Ω.K_S` and `Ω.K_G` are formed when accessed, as dense ``N \times N`` matrices. A mapped
 domain keeps the LU factorization of each of its operators, made by the first solve with it, so later solves are
 triangular solves. A domain whose shape changes must be built again, with its factorizations; a moving rigid body need
-not, as its operators are those of its own frame. Close evaluation between bodies is available for disks and ellipses
-only.
+not, as its operators are those of its own frame. [Close evaluation](@ref method-suspensions) between bodies
+continues the Winslow map off the body.

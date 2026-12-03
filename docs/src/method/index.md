@@ -29,8 +29,8 @@ The rest of the package extends this in three directions:
    disk. On a domain bounded by a smooth curve, the Winslow map from the disk keeps the
    singular part, ``1/|\zeta - \eta|`` times a function of direction, and moves the rest into smooth factors.
 3. **Many bodies.** Each body's own operator stays spectral. The interactions between bodies are smooth
-   integrals over separated bodies, summed with a fast method over the grid nodes of all bodies, and corrected by
-   a closed form where bodies come close.
+   integrals over separated bodies, summed with a fast method over the grid nodes of all bodies, and corrected
+   where bodies come close.
 
 The pages that follow cover each part:
 

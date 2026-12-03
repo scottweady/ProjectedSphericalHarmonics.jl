@@ -5,6 +5,7 @@ rotate(ux, uy, θ) = (cos(θ) .* ux .- sin(θ) .* uy,
                      sin(θ) .* ux .+ cos(θ) .* uy)
 
 include("close_eval.jl")
+include("close_eval_winslow.jl")
 include("ewald.jl")
 
 "World-frame collocation points of every body, stacked as columns of `sources` (3 × N_body·Nz)."
@@ -120,7 +121,7 @@ end
 Velocity (body frame) at the collocation points of every body due to the force densities
 `f_body` (body frame). Self terms are spectral; cross terms use one fast sum over the
 collocation nodes (`method = :ewald`, Ewald + NUFFT, or `:fmm`, FMM3D), and near targets in
-`close` (from `close_eval_plan`) are corrected with the closed form. For `:ewald`, pass a
+`close` (from `close_eval_plan`) are corrected. For `:ewald`, pass a
 plan `ewald` (`StokesEwald` of the current `sources`) to reuse it across calls. `S_self`
 (`suspension_self_matrix(Ω)`) removes each body's own terms from the fast sum by one matrix
 product; without it they are removed by a direct sum per body. `f̃_body`
@@ -201,7 +202,7 @@ them: the forward map of `suspension_velocity_solve`. Body `i` is `Ω` rotated b
 centered at `xcm[i]`; `f_body[i]` is a tuple `(fx, fy)` on `Ω`'s grid in the body frame, and the
 result is a vector of such tuples of velocities, also in each body's frame. Self terms are
 spectral (`𝒮_st`); cross terms are one fast sum (`method = :ewald` or `:fmm`, tolerance `eps`),
-corrected by the closed form at targets near another disk or ellipse unless `close_eval = false`.
+corrected at targets near another body (disk, ellipse or Winslow domain) unless `close_eval = false`.
 See `suspension_mobility_solve` for the other keywords.
 """
 function suspension_velocity_eval(xcm, θcm, f_body::Vector, Ω; eps=1e-6, close_eval=true, close_radius=CLOSE_RADIUS, method=:ewald, S_self=nothing, μ_bottom=1.0, μ_top=0.0)
@@ -229,7 +230,7 @@ f = f̃/Ω.w to improve conditioning.
 - `θcm` : vector of N particle orientations (radians)
 - `u_body`   : vector of N tuples of velocity matrices (ux, uy) at collocation points
 - `Ω`   : disk discretization
-- `close_eval`   : correct cross terms between nearby bodies with the closed form (ellipses and disks)
+- `close_eval`   : correct cross terms between nearby bodies (disks, ellipses and Winslow domains)
 - `close_radius` : near-target radius for close evaluation (see `CLOSE_RADIUS`)
 - `method` : fast sum for the cross terms, `:ewald` (Ewald + NUFFT, default) or `:fmm` (FMM3D);
         `eps` is its tolerance
@@ -304,7 +305,7 @@ Preconditioned by independent single-body mobility solves (block-diagonal).
 - `F`     : vector of N vectors [Fx, Fy, T] (forces and torques)
 - `Ω`     : domain discretization (shared by all bodies)
 - `M`     : precomputed single-body mobility matrix (optional; must be computed with the same viscosities)
-- `close_eval`   : correct cross terms between nearby bodies with the closed form (ellipses and disks)
+- `close_eval`   : correct cross terms between nearby bodies (disks, ellipses and Winslow domains)
 - `close_radius` : near-target radius for close evaluation (see `CLOSE_RADIUS`)
 - `method` : fast sum for the cross terms, `:ewald` (Ewald + NUFFT, default) or `:fmm` (FMM3D);
         `eps` is its tolerance

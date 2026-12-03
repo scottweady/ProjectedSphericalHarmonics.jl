@@ -191,9 +191,10 @@ f, U = suspension_mobility_solve(xcm, θcm, uinf, nothing, F, Ω; eps=1e-8, gmre
 
 `uinf` and `uslip` are functions of the world-frame position (a complex array) returning a tuple of arrays, or
 vectors of precomputed tuples, one per body. The interactions between bodies are summed by Ewald splitting with
-NUFFTs (`method = :ewald`, the default) or by FMM3D (`method = :fmm`), to tolerance `eps`. At points closer to
-another disk or ellipse than a few grid spacings, the sum over grid nodes is replaced by a closed form
-(`close_eval = true`, the default). Bodies must not overlap.
+NUFFTs (`method = :ewald`, the default) or by FMM3D (`method = :fmm`), to tolerance `eps`. At points within
+a few grid spacings of another body, the plain sum over grid nodes is inaccurate, so it is replaced by a more accurate
+method (`close_eval = true`, the default). This works for `disk`, `ellipse` and `domain`. Bodies must not overlap. For a
+`domain`, each point very close to another body takes extra time to set up (see [Limits](@ref)).
 
 In a time-stepping simulation the body shape doesn't change, so build what depends only on `Ω` once and pass it at
 every step:

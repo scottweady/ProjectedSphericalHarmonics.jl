@@ -69,8 +69,7 @@ map can fold on non-convex curves, and the conformal map is inaccurate on elonga
 
 !!! warning "Experimental"
     Mapped domains are experimental: their accuracy and interface may change. The operators are
-    dense (moderate `M` only), and suspensions of such bodies have no close evaluation. For
-    ellipses, use `ellipse`.
+    dense (moderate `M` only). For ellipses, use `ellipse`.
 """
 function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow)
   map === :harmonic && return _harmonic_domain(γ, Mℓ, Mₘ)

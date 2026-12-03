@@ -162,11 +162,15 @@ end
 """
     exterior_geometry(Ω)
 
-`EllipseGeometry` of the domain for close evaluation, or `nothing` if the closed form does
-not apply (domains built from a general conformal map).
+Geometry of the domain for close evaluation: an `EllipseGeometry` for disks and ellipses, a `WinslowGeometry` for a
+`domain` with the Winslow map (made once and kept by the domain), or `nothing` for the other maps (no close evaluation).
 """
 exterior_geometry(::Disk)    = EllipseGeometry(1.0, 1.0)
-exterior_geometry(Ω::Domain) = getfield(Ω, :ext)
+function exterior_geometry(Ω::Domain)
+  Ω.f isa WinslowMap || return getfield(Ω, :ext)
+  cache, lk = getfield(Ω, :factors)
+  return lock(() -> get!(() -> WinslowGeometry(Ω), cache, :close_eval), lk)
+end
 
 "Close-evaluation correction of the velocity at near targets `tidx` of body i due to body j."
 struct CloseEvalPair
@@ -195,6 +199,11 @@ function close_eval_plan(xcm, θcm, Ω; close_radius=CLOSE_RADIUS)
 
   geom = exterior_geometry(Ω)
   geom === nothing && return nothing
+  return close_eval_plan(geom, xcm, θcm, Ω; close_radius=close_radius)
+
+end
+
+function close_eval_plan(geom::EllipseGeometry, xcm, θcm, Ω; close_radius=CLOSE_RADIUS)
 
   a, b = geom.a, geom.b
   R = max(a, b)

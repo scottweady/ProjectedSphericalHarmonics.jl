@@ -34,10 +34,13 @@ What the method does not do, and where it needs care.
 **Suspensions**
 - Every body is a copy of the same `Ω`. Bodies of different shapes or sizes need separate discretizations, which
   the solver does not support.
-- Bodies must not overlap. For disks and ellipses, the close-evaluation setup throws if they do; bodies from
-  `domain` are not checked.
-- Close evaluation applies to disks and ellipses only. Bodies from `domain` use the node sum at every target, which
-  loses accuracy when they come within a few grid spacings of each other.
+- Bodies must not overlap. The close-evaluation setup throws if a grid point of one is inside another. Bodies from
+  `domain` with `map = :harmonic` or `:conformal` are not checked, and have no close evaluation.
+- Close evaluation of a `domain` loses accuracy in tight inward dents: the relative error is about 5e-6 in those of the
+  star ``1 + 0.6\cos 3t`` and of the pinwheel, against 1e-8 or better on mildly deformed shapes.
+- Close evaluation of a `domain` is slow to set up: about 0.8 s of one thread for each target very close to a body, once
+  per solve.
+- If the map of a `domain` cannot be extended to a target, a warning says so, and the result there may be inaccurate.
 - The close-evaluation zone `close_radius` is fixed (``c = 8`` grid spacings by default) and does not follow `eps`.
   At loose `eps` it corrects more targets than needed. At tight `eps` and low ``M`` it corrects too few: for two
   disks at ``M = 16``, the cross velocity levels off at 2e-10, set by the targets just outside the zone, and

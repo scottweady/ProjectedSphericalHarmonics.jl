@@ -26,9 +26,9 @@ edge. The package uses this to provide:
   and background flow.
 - **Non-circular domains.** Ellipses, by an affine map of the disk, and domains bounded by a smooth curve, by the
   Winslow map (experimental). The singular part of each operator stays the disk's, so the accuracy is still spectral.
-- **Many-body suspensions.** Mobility problems for many disks or ellipses at once, solved with GMRES. The
-  interactions between bodies are summed by Ewald splitting with NUFFTs or by FMM, and corrected by a closed form
-  where bodies come close.
+- **Many-body suspensions.** Mobility problems for many copies of one body at once, solved with GMRES. The
+  interactions between bodies are summed by Ewald splitting with NUFFTs or by FMM, and corrected where bodies come
+  close.
 
 ## In one call
 
@@ -53,7 +53,7 @@ integral(f[1], D)                   # its drag: 16/3 under a stress-free surface
 | Laplace | single layer `𝒮`, hypersingular `𝒩`, their inverses, `𝒮𝒩⁻¹`; Poisson `Δ⁻¹`; volume potentials `𝒱`, `𝒯_vol`, `ℬ`, `𝒯`; shape derivatives `δ𝒮`, `δ𝒩`, `δ𝒱`, `δℬ` |
 | Differential operators | `∂ζ`, `∂ζ̄`, `∂x`, `∂y`, `grad`, `div`, `lap`, `∂n` (on the disk) |
 | Stokes | single layer `𝒮_st` and its inverse, `stokes_mobility_matrix`, `stokes_mobility_solve`; two viscosities, `μ_bottom` and `μ_top` |
-| Suspensions | `suspension_mobility_solve`, `suspension_velocity_solve`, `suspension_velocity_eval`; fast sums by Ewald + NUFFT or FMM3D, closed-form close evaluation for disks and ellipses |
+| Suspensions | `suspension_mobility_solve`, `suspension_velocity_solve`, `suspension_velocity_eval`; fast sums by Ewald + NUFFT or FMM3D, close evaluation (closed form for disks and ellipses, continued Winslow map for `domain`) |
 
 ## Where to go next
 

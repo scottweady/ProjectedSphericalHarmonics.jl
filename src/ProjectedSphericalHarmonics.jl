@@ -33,9 +33,9 @@ include("domains/disk.jl")
 export disk, Disk
 
 # Non-circular domains
-include("conformal/conformal.jl")
-include("conformal/harmonic.jl")
-include("conformal/winslow.jl")
+include("domains/conformal.jl")
+include("domains/harmonic.jl")
+include("domains/winslow.jl")
 include("algorithms/aca.jl")
 include("domains/domain.jl")
 include("domains/ellipse.jl")
@@ -81,7 +81,7 @@ include("operators/operators.jl")
 export trace, integral, apply, solve
 
 # Extend operators to non-circular domains (overloads 𝒮, 𝒩, etc.)
-include("conformal/shape_derivatives.jl")
+include("domains/shape_derivatives.jl")
 export δ𝒮, δ𝒩, δ𝒱, δℬ
 
 """

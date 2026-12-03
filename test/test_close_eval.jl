@@ -162,3 +162,59 @@ for M in (8, 16, 24)
   end
 end
 check("  Ellipse a/b = 10 self operator vs Nθ = 2^15: ", err, 1e-13)
+
+# ── Winslow domains ──────────────────────────────────────────────────────────
+
+println("Testing close evaluation of Winslow domains...")
+
+t = 2π .* (0 : 127) ./ 128
+
+# An ellipse sampled as a cos t + i b sin t: the Winslow map is affine, and the closed form is exact
+a, b = 1.5, 0.8
+Ωw, Ωe = domain(a .* cos.(t) .+ im .* b .* sin.(t), 12), ellipse(a, b, 12)
+G = PSH.exterior_geometry(Ωw)
+ξ = [(1 + g) * cis(θ) for g in (1e-4, 1e-2, 0.05, 0.3) for θ in (0.1, 2.5)]
+x = a .* real.(ξ) .+ im .* b .* imag.(ξ)
+T = PSH.exterior_map(G, Ωw, x, [PSH._boundary_distance(G, y) for y in x])
+Te = PSH.exterior_map(PSH.exterior_geometry(Ωe), Ωe, ξ)
+check("  Winslow vs closed form, ellipse: ", maximum(abs, T .- Te) / maximum(abs, Te), 1e-7)
+
+# A five-armed star: the continuation against the node sum on the grid of degree 512, at its arms and valleys. Both are
+# accurate where g ≥ 4 h₅₁₂
+star = (1 .+ 0.15 .* cos.(5t)) .* cis.(t)
+Ω = domain(star, 16)
+G = PSH.exterior_geometry(Ω)
+ξ = [(1 + g) * cis(θ) for (g, θ) in ((0.05, 0.0), (0.05, π / 10), (0.07, π / 5), (0.1, π / 5))]
+x = [PSH._ext_at(G.E, y)[1] for y in ξ]
+ws = [PSH._boundary_distance(G, y) for y in x]
+@test all(w -> w[1] > 4 * 2π / 1025, ws)
+@test maximum(abs(PSH._ext_preimage(G.E, x[k], ws[k][2])[1] - ξ[k]) for k in eachindex(x)) < 1e-11
+c = psh(reshape(1 .+ real.(Ω.ζ) .+ 0.5 .* imag.(Ω.ζ) .^ 2, Ω.shp), Ω)
+cv = vcat(vec(c)[Ω.idx_even], -0.7 .* vec(c)[Ω.idx_even])
+T1, T2 = (zeros(ComplexF64, 2length(x), 2length(G.modes)) for _ in 1 : 2)
+fl = PSH.FFTW.ESTIMATE | PSH.FFTW.UNALIGNED
+g = PSH._product_grid(G).g
+plans = (PSH.plan_fft!(zeros(ComplexF64, g.Nr, g.Nθ), 2; flags=fl), PSH.plan_bfft!(zeros(ComplexF64, g.Nr, g.Nθ), 2; flags=fl))
+@test all(PSH._exterior_rows!(T1, k, ξ[k], G, plans) for k in eachindex(ξ))
+PSH._sum_rows!(T2, collect(eachindex(x)), x, PSH._sum_grid(G, 512))
+check("  Winslow continuation vs fine node sum, star: ", maximum(abs, (T1 - T2) * cv) / maximum(abs, T2 * cv), 1e-8)
+
+# Far outside, the continuation is rejected
+@test !PSH._ext_at(G.E, 3.0 * cis(0.1))[4]
+
+# Inside and outside
+@test PSH._inside(G, 0.5 + 0.1im, PSH._boundary_distance(G, 0.5 + 0.1im))
+@test PSH._inside(G, 1.149 + 0im, PSH._boundary_distance(G, 1.149 + 0im))
+@test !PSH._inside(G, 1.151 + 0im, PSH._boundary_distance(G, 1.151 + 0im))
+@test !PSH._inside(G, cis(π / 5), PSH._boundary_distance(G, cis(π / 5)))
+
+# End to end: a close pair as Winslow domains and as ellipses, and an overlap
+Ωw, Ωe = domain(a .* cos.(t) .+ im .* b .* sin.(t), 16), ellipse(a, b, 16)
+xcm, θcm = [0.0 + 0.0im, 0.2 + (2b + 0.03) * im], [0.0, 0.1]
+_, Uw = suspension_mobility_solve(xcm, θcm, uinf, nothing, F, Ωw; eps=1e-10, gmrestol=1e-10)
+_, Ue = suspension_mobility_solve(xcm, θcm, uinf, nothing, F, Ωe; eps=1e-10, gmrestol=1e-10)
+check("  Mobility solve, close pair, Winslow vs ellipse: ", maximum(maximum.(abs, Uw .- Ue)), 1e-6)
+@test_throws ArgumentError PSH.close_eval_plan([0.0im, 0.5 + 0im], [0.0, 0.0], Ωw)
+
+# Other maps have no close evaluation
+@test PSH.close_eval_plan(xcm, θcm, domain(a .* cos.(t) .+ im .* b .* sin.(t), 8; map=:harmonic)) === nothing

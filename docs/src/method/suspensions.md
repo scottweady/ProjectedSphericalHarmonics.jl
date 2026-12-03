@@ -80,6 +80,39 @@ Relative error of the node sum at the edge of the corrected zone, ``c\,h\,\kappa
 random density (from `CLOSE_RADIUS`). Targets closer than that are corrected; targets farther away have at most
 this error.
 
+**Winslow domains.** There is no closed form for a `domain`. Instead, the Winslow map is extended past the edge of the
+body. A target then has coordinates on the disk, like a point of the body does: ``x = F(\xi)`` with ``|\xi| > 1``.
+
+The method depends on how close the target is. Distance is measured by ``g``, the smallest value of
+``|x - \gamma(t)|/|\gamma'(t)|`` along the boundary. It is compared with the grid spacing ``h_L = 2\pi/(2L + 1)`` of a
+grid of degree ``L``:
+
+| Distance | Condition | Method |
+|:--|:--|:--|
+| far | ``g \ge c\,h_{M_m}``, with ``c`` = `close_radius` | no correction |
+| near | ``g \ge 3 h_L`` for ``L = 64``, 128, 256 or 512 | the same sum on a finer grid: the coarsest of these that is enough (error about ``e^{-6\pi} \approx 10^{-8}``) |
+| very near | closer than that | the extended map |
+| very near, backup | the map cannot be extended to the target | the sum on the grid of degree 512, with a warning |
+
+*How the map is extended.* The inverse of the Winslow map is ``\zeta(z) = A(z) + \overline{B(z)}`` with ``A, B``
+holomorphic. On the boundary ``z = \gamma(t)``, the functions ``\gamma``, ``A`` and ``B`` are Fourier series in ``t``.
+Evaluating the series at complex ``t`` moves the point off the boundary.
+
+*How the integral is computed.* The kernel splits as it does on the body (see [Mapped domains](@ref method-domains)), into
+smooth factors times ``e^{2ik\phi}/|\xi - \eta|``. The smooth factors times the density are expanded in the PSH of a
+finer disk (degree 64 or ``2M``, whichever is larger). Each of those modes has the same closed form as for ellipses.
+
+*Accuracy.* The tests compare the velocity near a body, or the rigid motion of a close pair:
+
+| Test | Error |
+|:--|:--|
+| velocity near a 1.5 × 0.8 ellipse (``M = 12``), against the closed form | 1e-10 |
+| velocity near the star ``1 + 0.15\cos 5t`` (``M = 16``), against a fine node sum | 3e-10 |
+| motion of two such ellipses at a gap of about 0.03 (``M = 16``), against the closed form | 1e-11 |
+
+Shapes with tight inward dents do worse (see [Limits](@ref)). The tests do not cover the backup method, or
+targets too close to the star for the fine node sum to be trusted.
+
 ## The preconditioner
 
 GMRES is preconditioned by the single-body problem of each body, independently: the block diagonal of the

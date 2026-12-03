@@ -17,7 +17,7 @@ Currently the code supports:
 - Bilaplace single layer
 - Differential operators (grad, div, lap, ∂n, ∂ζ, ∂ζ̄) and a Poisson solver
 - Non-circular domains: ellipses (affine map of the disk) and, experimentally, general shapes via the Winslow map and singularity swapping
-- Many-particle Stokes suspensions: mobility and resistance solves accelerated by Ewald + NUFFT (via [FINUFFT](https://github.com/flatironinstitute/finufft)) or FMM (via [FMM3D](https://github.com/flatironinstitute/FMM3D)), with spectrally accurate close evaluation between nearby disks and ellipses
+- Many-particle Stokes suspensions: mobility and resistance solves accelerated by Ewald + NUFFT (via [FINUFFT](https://github.com/flatironinstitute/finufft)) or FMM (via [FMM3D](https://github.com/flatironinstitute/FMM3D)), with accurate close evaluation between nearby bodies
 
 ## Mathematical Background
 
@@ -174,7 +174,7 @@ f, U = suspension_mobility_solve(xcm, θcm, uinf, nothing, F, Ω; eps=1e-10, gmr
 # U[i] = [Ux, Uy, ω] for body i (world frame); f[i] = (fx, fy) force density (body frame)
 ```
 
-The node quadrature used by the FMM loses accuracy when a target point is closer to another body than the node spacing. For disks and ellipses, the cross term at such targets is replaced by a closed-form continuation of the single layer off the source body, which stays spectrally accurate at any separation. This is on by default. The keyword `close_radius` sets the distance at which it applies (see `CLOSE_RADIUS`), and `close_eval=false` turns it off. General conformally mapped domains always use node quadrature. `suspension_velocity_eval` (forces to velocities) and `suspension_velocity_solve` (velocities to forces) are also exported.
+The node quadrature used by the FMM loses accuracy when a target point is closer to another body than the node spacing. For disks and ellipses, the cross term at such targets is replaced by a closed-form continuation of the single layer off the source body, which stays spectrally accurate at any separation. This is on by default. The keyword `close_radius` sets the distance at which it applies (see `CLOSE_RADIUS`), and `close_eval=false` turns it off. Bodies from `domain` are corrected too, by extending the Winslow map past the edge of the body; this is less accurate in tight inward dents, and slower to set up. `suspension_velocity_eval` (forces to velocities) and `suspension_velocity_solve` (velocities to forces) are also exported.
 
 More complete scripts are in [`examples/`](examples/), which has its own `Project.toml`.
 
