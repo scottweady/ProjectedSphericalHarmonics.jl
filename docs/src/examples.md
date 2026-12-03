@@ -3,7 +3,7 @@
 The scripts in `examples/` check the package against exact solutions. They have their own environment: from the
 package root, run `julia --project=examples -e 'using Pkg; Pkg.instantiate()'` once, then
 `julia --project=examples examples/<name>.jl`. Below, each script's key lines are followed by its output, from a
-laptop. Each script takes 8–20 s, most of it compilation.
+laptop. Each script takes 8–20 s, most of it compilation, except the pinwheel.
 
 ## Eigenfunctions of the single layer (`eigenfunctions.jl`)
 
@@ -109,6 +109,32 @@ Error in drag force on an ellipse: 9.9e-14
 
 The affine map is exact, so `ellipse` is limited only by the expansion. Sampled as ``a\cos t + i b \sin t``, the
 ellipse's Winslow map is the same affine map, so `domain` gives the same drag, and a charge density that agrees to about 1e-8.
+
+## A pinwheel (`pinwheel.jl`)
+
+The capacitance of a non-convex shape, a pinwheel with five arms, ``z(s) = r(s)\,e^{i(s + 0.6(r(s) - 1))}`` with
+``r(s) = 1 + 0.3\cos 5s``, by `domain` (the Winslow map, experimental) from 256 samples of its boundary. There is no
+closed form. The script refines the grid, then solves again at the finest grid with the boundary points moved along
+the curve, which changes the map and the grid but not the shape:
+
+```julia
+capacitance(γ, M) = (Ω = domain(γ, M); real(integral(𝒮⁻¹(1.0, Ω), Ω)))
+
+C = [capacitance(pinwheel.(t), M) for M in (8, 12, 16, 20, 24)]
+c = capacitance(pinwheel.(t .+ 0.1 .* sin.(t)), 24)
+```
+
+```
+M =  8, capacitance = 8.7593198238, difference from M = 24: 2.0e-04
+M = 12, capacitance = 8.7608561969, difference from M = 24: 2.9e-05
+M = 16, capacitance = 8.7611147307, difference from M = 24: 2.7e-07
+M = 20, capacitance = 8.7611131716, difference from M = 24: 9.2e-08
+M = 24, capacitance = 8.7611123658, difference from M = 24: 0.0e+00
+M = 24, second parametrization: 8.7611092631, difference: 3.5e-07
+```
+
+The refinement changes the capacitance by 9e-8 from ``M = 20`` to ``M = 24``. The second parametrization differs by
+3.5e-7, so the capacitance is 8.76111, with an error of a few units in the seventh digit. This script takes about 40 s.
 
 ## A second-kind equation by GMRES (`concentration.jl`)
 
