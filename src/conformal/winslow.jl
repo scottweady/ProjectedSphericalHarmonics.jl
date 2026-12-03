@@ -1,16 +1,16 @@
 
 using LinearAlgebra
-using AssociatedLegendrePolynomials: λlm!
 
 # ---- The Winslow (elliptic grid generation) map ------------------------------------------------------
 # The inverse map ζ(z): Ω → disk is harmonic, with boundary values e^{it} at γ(t). The disk is convex, so by the
 # Radó–Kneser–Choquet theorem ζ is a diffeomorphism for any simply connected Ω; its inverse F is the map from the
-# disk. F is fitted by a polynomial in ζ and ζ̄ (`PolynomialMap`) from its values at the nodes of a fine grid, which
-# are found by inverting ζ(z) by Newton's method.
+# disk.
 #
 # The real and imaginary parts of ζ(z) are harmonic: each is Re H for a holomorphic H = C[φ], C the Cauchy
 # integral over the boundary, with a real density φ solving the second-kind equation (I/2 + K) φ = g (K the double
-# layer). H is evaluated from its boundary values by the barycentric Cauchy formula, accurate up to the boundary.
+# layer). H and H′ are evaluated from their boundary values by the barycentric Cauchy formula, accurate up to the
+# boundary. F and its derivatives at a point w of the disk follow from the inverse: z = F(w) by Newton's method for
+# ζ(z) = w, and with α = ∂ζ, β = ∂̄ζ at z, J = |α|² - |β|²: ∂F = conj(α)/J, ∂̄F = -β/J.
 
 # The upsampled boundary: points, derivative times the trapezoid weight, and the matrix of I/2 + K
 struct _WinslowBoundary
@@ -23,7 +23,7 @@ function _WinslowBoundary(γs; α=4)
   γs = vec(ComplexF64.(γs))
   γ′ = derivative_fourier(γs, 2π)
   γ″ = derivative_fourier(γs, 2π, 2)
-  γ, γ′, γ″ = upsample(γs, α), upsample(γ′, α), upsample(γ″, α)
+  γ, γ′, γ″ = α == 1 ? (γs, γ′, γ″) : (upsample(γs, α), upsample(γ′, α), upsample(γ″, α))
   N = length(γ)
   h = 2π / N
   A = Matrix{Float64}(undef, N, N)
@@ -52,246 +52,295 @@ function _boundary_trace(B::_WinslowBoundary, φ)
   return H, derivative_fourier(H, 2π) .* (2π / N) ./ B.γ′h
 end
 
-# The holomorphic function with boundary values f, at z inside: the barycentric Cauchy formula
-function _cauchy(B::_WinslowBoundary, f, z)
-  num = den = zero(ComplexF64)
-  @inbounds for j in eachindex(B.γ)
-    d = B.γ[j] - z
-    iszero(d) && return complex(f[j])
-    q = B.γ′h[j] / d
-    num += f[j] * q
-    den += q
-  end
-  return num / den
-end
-
-# ζ(z) = Re Hξ + i Re Hη, with its Wirtinger derivatives
-struct _InverseWinslow
-  B::_WinslowBoundary
-  Hξ::Vector{ComplexF64}
-  Hξ′::Vector{ComplexF64}
-  Hη::Vector{ComplexF64}
-  Hη′::Vector{ComplexF64}
-end
-
-function _InverseWinslow(γs; α=4)
+# The boundary and the traces of Hξ, Hξ′, Hη, Hη′, where ζ(z) = Re Hξ + i Re Hη
+function _winslow_traces(γs, α)
   B = _WinslowBoundary(γs; α)
-  F = lu(B.A)
+  A = lu(B.A)
   t = 2π .* (0 : length(B.γ) - 1) ./ length(B.γ)
-  Hξ, Hξ′ = _boundary_trace(B, F \ cos.(t))
-  Hη, Hη′ = _boundary_trace(B, F \ sin.(t))
-  return _InverseWinslow(B, Hξ, Hξ′, Hη, Hη′)
+  Hξ, Hξ′ = _boundary_trace(B, A \ cos.(t))
+  Hη, Hη′ = _boundary_trace(B, A \ sin.(t))
+  return (; B.γ, B.γ′h, Hξ, Hξ′, Hη, Hη′)
 end
 
-function (G::_InverseWinslow)(z)
-  Hξ, Hξ′ = _cauchy(G.B, G.Hξ, z), _cauchy(G.B, G.Hξ′, z)
-  Hη, Hη′ = _cauchy(G.B, G.Hη, z), _cauchy(G.B, G.Hη′, z)
-  return real(Hξ) + im * real(Hη), (Hξ′ + im * Hη′) / 2, (conj(Hξ′) + im * conj(Hη′)) / 2
-end
-
-# z with ζ(z) = ζ₀, by Newton's method from z; nothing if it does not converge. The steps are halved until the
-# residual decreases, so that they do not leave the domain (where ζ(z) is meaningless) near a concave boundary
-function _invert(G::_InverseWinslow, ζ₀, z; tol=1e-14, maxit=100)
-  ζ, a, b = G(z)
-  r = ζ₀ - ζ
-  for _ = 1 : maxit
-    δ = (conj(a) * r - b * conj(r)) / (abs2(a) - abs2(b))
-    local znew, ζn, an, bn, rn
-    for _ = 1 : 40
-      znew = z + δ
-      ζn, an, bn = G(znew)
-      rn = ζ₀ - ζn
-      abs(rn) < abs(r) || abs(δ) < tol * max(1, abs(z)) ? break : (δ /= 2)
-    end
-    z, a, b, r = znew, an, bn, rn
-    abs(δ) < tol * max(1, abs(z)) && return z
-  end
-  return nothing
-end
-
-# ---- The map as a PSH expansion ------------------------------------------------------------------------
-# F is smooth on the closed disk, so it is a polynomial in x, y to rounding: an expansion in the even PSH, which are
-# orthogonal on the disk (a well-conditioned basis, unlike the monomials ζʲζ̄ᵏ). With ∂y_ℓ^m = k_ℓm y_ℓ^{m-1}/w
-# (see `∂ylm∂ζ`) and conj(y_ℓ^m) = y_ℓ^{-m}, w ∂F and w ∂(F̄) are expansions in the odd PSH, and ∂̄F = conj(∂(F̄)).
+# ---- The map ------------------------------------------------------------------------------------------
 
 """
     WinslowMap
 
-The Winslow map of the disk onto a domain, as computed by `winslowmap`: an expansion of degree `L` in the even PSH.
-`F(ζ)` evaluates it; `∂(F, ζ)` and `∂̄(F, ζ)` are its Wirtinger derivatives.
+The Winslow map of the disk onto a domain, as computed by `winslowmap`: it keeps the boundary values of the harmonic
+inverse map. `F(ζ)` evaluates it at points of the closed disk, by Newton's method on the inverse; `∂(F, ζ)` and
+`∂̄(F, ζ)` are its Wirtinger derivatives.
 """
 struct WinslowMap
-  L::Int
-  F̂::Matrix{ComplexF64}       # F = Σ F̂[ℓ + 1, m + L + 1] y_ℓ^m (even modes)
-  A::Matrix{ComplexF64}       # w ∂F  = Σ A[ℓ + 1, m + L + 1] y_ℓ^m (odd modes)
-  B::Matrix{ComplexF64}       # w ∂F̄ = Σ B[ℓ + 1, m + L + 1] y_ℓ^m
-  tg::Vector{Float64}         # Gauss–Legendre rule on [0, 1], exact for degree L - 1 (the mean values along segments)
-  wg::Vector{Float64}
+  # Boundary points and γ′ times the trapezoid weight, then the traces, as separate real and imaginary parts (for SIMD)
+  xr::Vector{Float64}; xi::Vector{Float64}
+  wr::Vector{Float64}; wi::Vector{Float64}
+  ar::Vector{Float64}; ai::Vector{Float64}      # Hξ
+  br::Vector{Float64}; bi::Vector{Float64}      # Hξ′
+  cr::Vector{Float64}; ci::Vector{Float64}      # Hη
+  dr::Vector{Float64}; di::Vector{Float64}      # Hη′
+  γ̂::Vector{ComplexF64}                         # Fourier coefficients of γ, by fftfreq (values on the rim)
+  ks::Vector{Int}
+  hnear²::Float64                               # within this squared distance of a node, a point counts as inside
+  z₀::ComplexF64                                # F(0)
+  k::Float64                                    # sup |∂̄F/∂F| over the disk
 end
 
-function WinslowMap(F̂::Matrix{ComplexF64})
-  L = size(F̂, 1) - 1
-  col(m) = m + L + 1
-  A = zeros(ComplexF64, L + 1, 2L + 1)
-  B = zeros(ComplexF64, L + 1, 2L + 1)
-  k(l, m) = (m <= 0 ? 1.0 : -(l + m) * (l - m + 1.0)) / 2 * Nlm(l, m, l, m - 1)
-  for l = 0 : L, m = -l : l
-    c = F̂[l + 1, col(m)]
-    iszero(c) && continue
-    abs(m - 1) <= l && (A[l + 1, col(m - 1)] += c * k(l, m))
-    abs(-m - 1) <= l && (B[l + 1, col(-m - 1)] += conj(c) * k(l, -m))
-  end
-  tg, wg = legpts(cld(L, 2) + 1, [0.0, 1.0])
-  return WinslowMap(L, F̂, A, B, vec(tg), vec(wg))
+function WinslowMap(T, z₀)
+  # conj(∂̄ζ)/∂ζ is holomorphic in Ω, so sup |∂̄F/∂F| = sup |∂̄ζ/∂ζ| is attained on the boundary
+  k = maximum(abs(conj(T.Hξ′[j]) + im * conj(T.Hη′[j])) / abs(T.Hξ′[j] + im * T.Hη′[j]) for j in eachindex(T.γ))
+  N = length(T.γ)
+  ri(u) = (real(u), imag(u))
+  return WinslowMap(ri(T.γ)..., ri(T.γ′h)..., ri(T.Hξ)..., ri(T.Hξ′)..., ri(T.Hη)..., ri(T.Hη′)...,
+                    fft(T.γ) ./ N, round.(Int, fftfreq(N, N)), (4maximum(abs, T.γ′h))^2, z₀, k)
 end
 
-# Σ C[ℓ + 1, m + L + 1] y_ℓ^m(xᵢ) for the expansions C in Cs, at the points x (with the normalized Legendre values Λ of
-# λlm! as workspace): sums over ℓ for each m, contiguous in the points
-function _psh_sums!(out, Cs, x, Λ, s, e, eᵐ, R)
-  L = size(Cs[1], 1) - 1
-  K = length(x)
-  @inbounds for i = 1 : K
-    r = abs(x[i])
-    s[i] = sqrt(max(0.0, 1 - r^2))
-    e[i] = r > 0 ? x[i] / r : one(ComplexF64)
-    eᵐ[i] = 1
+# ζ(z), ∂ζ, ∂̄ζ, and whether z is inside (or within a few nodes' spacing of the boundary), in one loop
+@inline function _inverse(F::WinslowMap, z::ComplexF64)
+  zr, zi = reim(z)
+  sr = si = Ar = Ai = Br = Bi = Cr = Ci = Dr = Di = 0.0
+  m2 = Inf
+  (; xr, xi, wr, wi, ar, ai, br, bi, cr, ci, dr, di) = F
+  @inbounds @simd for j in eachindex(xr)
+    δr = xr[j] - zr; δi = xi[j] - zi
+    d2 = δr * δr + δi * δi
+    m2 = min(m2, d2)
+    v = 1 / d2
+    qr = (wr[j] * δr + wi[j] * δi) * v          # q = γ′h/(γ - z)
+    qi = (wi[j] * δr - wr[j] * δi) * v
+    sr += qr; si += qi
+    Ar += ar[j] * qr - ai[j] * qi; Ai += ar[j] * qi + ai[j] * qr
+    Br += br[j] * qr - bi[j] * qi; Bi += br[j] * qi + bi[j] * qr
+    Cr += cr[j] * qr - ci[j] * qi; Ci += cr[j] * qi + ci[j] * qr
+    Dr += dr[j] * qr - di[j] * qi; Di += dr[j] * qi + di[j] * qr
   end
-  λlm!(view(Λ, 1 : K, :, :), L, L, view(s, 1 : K))
-  for o in out; fill!(view(o, 1 : K), 0); end
-  @inbounds for m = 0 : L
-    for (c, C) in enumerate(Cs), sgn in (m == 0 ? (1,) : (1, -1))
-      col = sgn * m + L + 1
-      fill!(view(R, 1 : K), 0)
-      for l = m : L
-        a = C[l + 1, col]
-        iszero(a) && continue
-        @simd for i = 1 : K
-          R[i] += a * Λ[i, l + 1, m + 1]
-        end
+  if !isfinite(sr)                               # z is a boundary node
+    j = argmin(i -> abs2(complex(xr[i], xi[i]) - z), eachindex(xr))
+    Hξ, Hξ′, Hη, Hη′ = complex(ar[j], ai[j]), complex(br[j], bi[j]), complex(cr[j], ci[j]), complex(dr[j], di[j])
+    inside = true
+  else
+    s = complex(sr, si)
+    # Σ γ′h/(γ - z) = 2πi inside and 0 outside, except within a few h of the boundary
+    inside = abs(s - 2π * im) < π || m2 < F.hnear²
+    Hξ, Hξ′, Hη, Hη′ = complex(Ar, Ai) / s, complex(Br, Bi) / s, complex(Cr, Ci) / s, complex(Dr, Di) / s
+  end
+  return real(Hξ) + im * real(Hη), (Hξ′ + im * Hη′) / 2, (conj(Hξ′) + im * conj(Hη′)) / 2, inside
+end
+
+# z = F(w) by Newton's method from z, or from zsafe if z is outside. The steps are halved until the residual decreases,
+# so that they do not leave the domain (where ζ(z) is meaningless). Returns z, ∂F, ∂̄F, converged
+@inline function _newton(F::WinslowMap, w, z, zsafe; rtol=1e-12, maxit=60)
+  ζ, a, b, inside = _inverse(F, z); n = 1
+  if !inside
+    z = zsafe
+    ζ, a, b, _ = _inverse(F, z); n += 1
+  end
+  r = w - ζ
+  while abs(r) > rtol && n < maxit
+    δ = (conj(a) * r - b * conj(r)) / (abs2(a) - abs2(b))
+    moved = false
+    for _ = 1 : 40
+      zn = z + δ
+      ζn, an, bn, inside = _inverse(F, zn); n += 1
+      if inside && abs(w - ζn) < abs(r)
+        z, a, b, r, moved = zn, an, bn, w - ζn, true
+        break
       end
-      o = out[c]
-      @simd for i = 1 : K
-        o[i] += R[i] * (sgn > 0 ? eᵐ[i] : conj(eᵐ[i]))
-      end
+      abs(δ) < 1e-15 * max(1, abs(z)) && break
+      δ /= 2
     end
-    @simd for i = 1 : K
-      eᵐ[i] *= e[i]
-    end
+    moved || break                               # no further decrease: at rounding, or stuck
   end
-  for o in out; view(o, 1 : K) .*= sqrt(2); end
-  return out
+  J = abs2(a) - abs2(b)
+  A, B = conj(a) / J, -b / J
+  return z + A * r + B * conj(r), A, B, abs(r) <= 1e-9
 end
 
-# Workspace for batches of K points
-_psh_workspace(L, K, nout) = (ntuple(_ -> zeros(ComplexF64, K), nout), zeros(K, L + 1, L + 1), zeros(K),
-                              zeros(ComplexF64, K), zeros(ComplexF64, K), zeros(ComplexF64, K))
-
-function _psh_eval(Cs, x)
-  ws = _psh_workspace(size(Cs[1], 1) - 1, length(x), length(Cs))
-  return _psh_sums!(ws[1], Cs, x, ws[2 : end]...)
+# The same, by continuation in w from the known point (w₀, z₀) if Newton's method fails from the guess z
+function _solve(F::WinslowMap, w, z, w₀, z₀; rtol=1e-12, depth=0)
+  z₁, A, B, ok = _newton(F, w, z, z₀; rtol)
+  (ok || depth > 30) && return z₁, A, B, ok
+  wm = (w + w₀) / 2
+  zm, _, _, ok = _solve(F, wm, z₀, w₀, z₀; rtol, depth=depth + 1)
+  ok || return zm, A, B, false
+  return _solve(F, w, zm, wm, zm; rtol, depth=depth + 1)
 end
 
-(F::WinslowMap)(x::Number) = _psh_eval((F.F̂,), [x])[1][1]
-(F::WinslowMap)(x::AbstractArray) = reshape(_psh_eval((F.F̂,), vec(x))[1], size(x))
-∂(F::WinslowMap, x::Number) = _psh_eval((F.A,), [x])[1][1] / sqrt(1 - abs2(x))
-∂̄(F::WinslowMap, x::Number) = conj(_psh_eval((F.B,), [x])[1][1]) / sqrt(1 - abs2(x))
+_winslow_fail(w) = throw(ArgumentError("winslowmap: Newton's method did not converge at ζ = $w"))
 
-# ∂F and ∂̄F at the points x (inside the disk)
-function _derivatives(F::WinslowMap, x)
-  a, b = _psh_eval((F.A, F.B), vec(x))
-  w = sqrt.(1 .- abs2.(vec(x)))
-  return reshape(a ./ w, size(x)), reshape(conj.(b) ./ w, size(x))
+# F, ∂F, ∂̄F at a point w of the closed disk: marching out along its ray, or on the rim from the samples
+function _at(F::WinslowMap, w)
+  w = ComplexF64(w)
+  r = abs(w)
+  r <= 1 + 1e-10 || throw(ArgumentError("the Winslow map is defined on the closed disk, not at ζ = $w"))
+  if r >= 1 - 1e-13
+    t = angle(w)
+    z = sum(F.γ̂[j] * cis(F.ks[j] * t) for j in eachindex(F.ks))
+    _, a, b, _ = _inverse(F, z)
+    J = abs2(a) - abs2(b)
+    return z, conj(a) / J, -b / J
+  end
+  z, A, B, ok = _solve(F, 0.0im, F.z₀, 0.0im, F.z₀)
+  n = ceil(Int, 8r)
+  for i = 1 : n
+    w₀, w₁ = w * ((i - 1) / n), w * (i / n)
+    Δ = w₁ - w₀
+    z, A, B, ok = _solve(F, w₁, z + A * Δ + B * conj(Δ), w₀, z; rtol=i == n ? 1e-13 : 1e-9)
+    ok || _winslow_fail(w)
+  end
+  return z, A, B
 end
 
-# Mean-value Wirtinger divided differences between all the points ζ, P[p, q] = ∫₀¹ ∂F(ζ_q + t(ζ_p - ζ_q)) dt and
-# likewise Q with ∂̄F (exact by the Gauss rule; symmetric in p, q): smooth, with |Q/P| < 1 for strongly deformed maps
-function _mean_value_tables(F::WinslowMap, ζ)
+function _at(F::WinslowMap, x::AbstractArray)
+  z, A, B = similar(x, ComplexF64), similar(x, ComplexF64), similar(x, ComplexF64)
+  Threads.@threads for i in eachindex(x)
+    z[i], A[i], B[i] = _at(F, x[i])
+  end
+  return z, A, B
+end
+
+(F::WinslowMap)(x::Union{Number, AbstractArray}) = _at(F, x)[1]
+∂(F::WinslowMap, x::Number) = _at(F, x)[2]
+∂̄(F::WinslowMap, x::Number) = _at(F, x)[3]
+
+# ∂F and ∂̄F at the points x
+_derivatives(F::WinslowMap, x) = _at(F, x)[2 : 3]
+
+# ---- Divided differences --------------------------------------------------------------------------------
+# Mean-value Wirtinger divided differences, P = ∫₀¹ ∂F(ζ_q + t(ζ_p - ζ_q)) dt and likewise Q with ∂̄F, by a Gauss rule
+# along the segment. The points are found in order from ζ_q, each from the extrapolation of the previous ones. The
+# identity F(ζ_p) - F(ζ_q) = P Δζ + Q conj(Δζ) holds for the exact mean values, so its residual measures the error: the
+# rule is raised until it is small, starting from the one accepted for the previous pair.
+const _WINSLOW_NG = (8, 12, 16, 24, 32, 48, 64)
+_winslow_rules() = [vec.(legpts(ng, [0.0, 1.0])) for ng in _WINSLOW_NG]
+
+# P, Q for one segment, from (w₀, z₀, A₀, B₀) to (w₁, z₁) (w, F, ∂F, ∂̄F at the ends): also the index of the rule to
+# start from for the next segment and the relative residual
+function _mean_values(F::WinslowMap, w₀, z₀, A₀, B₀, w₁, z₁, rules, level; tol=1e-9)
+  Δ = w₁ - w₀
+  iszero(Δ) && return A₀, B₀, level, 0.0
+  while true
+    tg, wg = rules[level]
+    P = Q = zero(ComplexF64)
+    scale = 0.0
+    t, z, d = 0.0, z₀, A₀ * Δ + B₀ * conj(Δ)     # the previous point on the segment: t, z, dz/dt
+    tₗ, zₗ = NaN, z₀                              # and the one before
+    for g in eachindex(tg)
+      h = tg[g] - t
+      guess = z + d * h
+      isnan(tₗ) || (guess += (zₗ - z - d * (tₗ - t)) / (tₗ - t)^2 * h^2)
+      zn, A, B, ok = _solve(F, w₀ + tg[g] * Δ, guess, w₀ + t * Δ, z)
+      ok || _winslow_fail(w₀ + tg[g] * Δ)
+      P += wg[g] * A; Q += wg[g] * B; scale += wg[g] * abs(A)
+      tₗ, zₗ = t, z
+      t, z, d = tg[g], zn, A * Δ + B * conj(Δ)
+    end
+    res = abs(z₁ - z₀ - P * Δ - Q * conj(Δ)) / (scale * max(abs(Δ), 0.05))
+    if res < tol || level == length(rules)
+      return P, Q, (res < 1e-2 * tol ? max(level - 1, 1) : level), res
+    end
+    level += 1
+  end
+end
+
+# P[p, q], Q[p, q] of all the pairs of points ζ (symmetric in p, q), with Z, A, B = F, ∂F, ∂̄F there
+function _mean_value_tables(F::WinslowMap, ζ, (Z, A, B)=_at(F, ζ))
   N = length(ζ)
   P = Matrix{ComplexF64}(undef, N, N)
   Q = Matrix{ComplexF64}(undef, N, N)
-  ng = length(F.tg)
-  batch = max(1, 1024 ÷ ng)                       # targets per batch
-  Threads.@threads for q = 1 : N
-    ws = _psh_workspace(F.L, batch * ng, 2)
-    x = zeros(ComplexF64, batch * ng)
-    for p₀ = q : batch : N                        # p ≥ q (symmetry)
-      ps = p₀ : min(p₀ + batch - 1, N)
-      K = length(ps) * ng
-      for (b, p) in enumerate(ps), g = 1 : ng
-        x[(b - 1) * ng + g] = ζ[q] + F.tg[g] * (ζ[p] - ζ[q])
-      end
-      a, c = _psh_sums!(ws[1], (F.A, F.B), view(x, 1 : K), ws[2 : end]...)
-      for (b, p) in enumerate(ps)
-        Pacc = Qacc = zero(ComplexF64)
-        for g = 1 : ng
-          i = (b - 1) * ng + g
-          w = sqrt(1 - abs2(x[i]))
-          Pacc += F.wg[g] * a[i] / w
-          Qacc += F.wg[g] * conj(c[i]) / w
-        end
-        P[p, q] = P[q, p] = Pacc
-        Q[p, q] = Q[q, p] = Qacc
+  rules = _winslow_rules()
+  res = zeros(N)
+  Threads.@threads :dynamic for s = 1 : cld(N, 2)
+    for q in unique((s, N + 1 - s))              # a long column with a short one
+      P[q, q], Q[q, q] = A[q], B[q]
+      level = 1
+      for p = q + 1 : N
+        Pv, Qv, level, e = _mean_values(F, ζ[q], Z[q], A[q], B[q], ζ[p], Z[p], rules, level)
+        P[p, q] = P[q, p] = Pv
+        Q[p, q] = Q[q, p] = Qv
+        res[q] = max(res[q], e)
       end
     end
   end
+  maximum(res) < 1e-7 || @warn "winslowmap: the divided differences are accurate to $(maximum(res)) only"
   return P, Q
 end
 
-# P, Q looked up in the tables (for MappedKernels)
+# The mean values have |μ| = |Q/P| < 1 near the diagonal, where μ → ∂̄F/∂F and |∂̄F/∂F| ≤ k < 1, but not always for
+# distant pairs: ∂F may turn along the segment and cancel in P. The split is not unique: for any a, P + a conj(Δζ) and
+# Q - aΔζ satisfy the same identity. With a = τQ/Δζ, μ ↦ (1 - τ)μ/(1 + τμe^{-2iϕ}), e^{-2iϕ} = conj(Δζ)/Δζ: for τ = 1 it is
+# 0, and P the conformal divided difference ΔF/Δζ (never 0, F is one-to-one); and |μ| < 1 does not increase for any τ
+# in [0, 1]. τ is a smooth step in |μ| from 0 at m₀ > k to 1 at m₁ < 1, so that it is 0 about the diagonal and only the
+# pairs of large |μ| change, to |μ| < m₁.
+function _cut_split(P, Q, Δ, (m₀, m₁))
+  isfinite(m₀) || return P, Q
+  v(m) = m^2 / (1 + m^2)
+  x = (abs2(Q) / (abs2(P) + abs2(Q)) - v(m₀)) / (v(m₁) - v(m₀))
+  x <= 0 && return P, Q
+  τ = x >= 1 ? 1.0 : 1 / (1 + exp(1 / x - 1 / (1 - x)))
+  return P + τ * Q * conj(Δ) / Δ, (1 - τ) * Q
+end
+
+# The cutoff (m₀, m₁) for the pairs P, Q: none if |μ| ≤ m₁ for all of them
+function _cutoff(F::WinslowMap, P, Q)
+  m₀, m₁ = F.k + (1 - F.k) / 20, 1 - (1 - F.k) / 8
+  return all(abs(Q[i]) <= m₁ * abs(P[i]) for i in eachindex(P, Q)) ? (Inf, Inf) : (m₀, m₁)
+end
+
+# P, Q looked up in the tables (for MappedKernels), and the cutoff that was applied to them
 struct _TabulatedDD
   P::Matrix{ComplexF64}
   Q::Matrix{ComplexF64}
+  cut::Tuple{Float64, Float64}
 end
+_TabulatedDD(P, Q) = _TabulatedDD(P, Q, (Inf, Inf))
 _divdiff(T::_TabulatedDD, p, q, ζ, η, mws) = (T.P[p, q], T.Q[p, q])
 _map_workspace(::_TabulatedDD) = nothing
 
+function _TabulatedDD(F::WinslowMap, ζ, ZAB)
+  P, Q = _mean_value_tables(F, ζ, ZAB)
+  cut = _cutoff(F, P, Q)
+  if isfinite(cut[1])
+    for q in eachindex(ζ), p in eachindex(ζ)
+      p == q || ((P[p, q], Q[p, q]) = _cut_split(P[p, q], Q[p, q], ζ[p] - ζ[q], cut))
+    end
+  end
+  return _TabulatedDD(P, Q, cut)
+end
+
 """
-    winslowmap(γ; tol=1e-8, degrees=(16, 24, 32, 40, 48), α=4) -> F::WinslowMap
+    winslowmap(γ; tol=1e-8) -> F::WinslowMap
 
 The Winslow map of the disk onto the inside of the closed curve `γ` (samples at equispaced parameter values,
 counterclockwise): the map ``F`` with ``F(e^{it}) = γ(t)`` whose inverse is harmonic. It is one-to-one for any smooth
-simply connected domain. ``F`` is computed at the nodes of a PSH grid of degree ``L`` and expanded in the even PSH,
-with ``L`` the first of `degrees` at which it reproduces the boundary to `tol` relative to the size of the curve. `α`
-is the upsampling of the boundary.
+simply connected domain. The boundary is upsampled until the boundary values of the derivative of the inverse map
+change by less than `tol` (relative) when the number of nodes is doubled.
 """
-function winslowmap(γ; tol=1e-8, degrees=(16, 24, 32, 40, 48), α=4)
+function winslowmap(γ; tol=1e-8)
 
   γ = vec(ComplexF64.(γ))
-  G = _InverseWinslow(γ; α)
-  scale = maximum(abs.(γ .- sum(γ) / length(γ)))
-  t = 2π .* (0 : length(γ) - 1) ./ length(γ)
+  N = length(γ)
 
-  z₀ = _invert(G, 0.0im, sum(γ) / length(γ))
-  z₀ === nothing && throw(ArgumentError("winslowmap: Newton's method did not converge for ζ = 0"))
-
-  F, err = nothing, Inf
-  for L in degrees
-    # F at the nodes of the grid of degree L, marching out along each ray
-    D = disk(L)
-    rs, θs = vec(D.r), D.θ[1, :]
-    order = sortperm(rs)
-    Z = Matrix{ComplexF64}(undef, length(rs), length(θs))
-    failed = Threads.Atomic{Int}(0)
-    Threads.@threads for j in eachindex(θs)
-      z = z₀
-      for i in order
-        znew = _invert(G, rs[i] * cis(θs[j]), z)
-        znew === nothing && (Threads.atomic_add!(failed, 1); znew = z)
-        z = znew
-        Z[i, j] = z
-      end
-    end
-    failed[] == 0 || throw(ArgumentError("winslowmap: Newton's method did not converge at $(failed[]) points"))
-    Ẑ = psh(Z, D; parity=:even)
-    F̂ = zeros(ComplexF64, L + 1, 2L + 1)
-    for (j, m) in enumerate(D.Mspan), l = abs(m) : L
-      F̂[l + 1, m + L + 1] = Ẑ[l + 1, j]
-    end
-    F = WinslowMap(F̂)
-    err = maximum(abs.(F(cis.(t)) .- γ)) / scale
-    err < tol && return F
+  α, T, err = 1, _winslow_traces(γ, 1), Inf
+  while 2α * N <= max(4096, 2N)
+    T₂ = _winslow_traces(γ, 2α)
+    err = max(maximum(abs.(T₂.Hξ′[1 : 2 : end] .- T.Hξ′)), maximum(abs.(T₂.Hη′[1 : 2 : end] .- T.Hη′))) /
+          max(maximum(abs, T₂.Hξ′), maximum(abs, T₂.Hη′))
+    err < tol && break
+    α, T = 2α, T₂
   end
-  @warn "winslowmap: the boundary is reproduced to $err only (tol = $tol)"
-  return F
+  err < tol || @warn "winslowmap: the boundary is resolved to $err only (tol = $tol)"
+
+  # The Jacobian of the inverse map must be positive up to the boundary
+  Jmin = minimum(abs2(T.Hξ′[j] + im * T.Hη′[j]) - abs2(conj(T.Hξ′[j]) + im * conj(T.Hη′[j])) for j in eachindex(T.γ)) / 4
+  Jmin > 0 || throw(ArgumentError("the Winslow map of γ is not resolved (the Jacobian of its inverse reaches $Jmin)"))
+
+  # F(0), from the centroid of the samples if it is inside, else from the boundary node by marching in along a ray
+  F = WinslowMap(T, sum(γ) / N)
+  _, _, _, inside = _inverse(F, F.z₀)
+  z₀, _, _, ok = inside ? _newton(F, 0.0im, F.z₀, F.z₀; rtol=1e-13) : (F.z₀, 0, 0, false)
+  ok || ((z₀, _, _, ok) = _solve(F, 0.0im, T.γ[1], 1.0 + 0.0im, T.γ[1]; rtol=1e-13))
+  ok || _winslow_fail(0)
+  return WinslowMap(T, z₀)
 
 end

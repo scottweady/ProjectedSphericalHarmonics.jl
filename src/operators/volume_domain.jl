@@ -253,6 +253,11 @@ function _volume_preimage(Ω, geom, x)
     ext = getfield(Ω, :ext)
     return real(x) / ext.a + im * imag(x) / ext.b
   end
+  if Ω.f isa WinslowMap                          # the inverse map itself
+    ζ₀, _, _, inside = _inverse(Ω.f, ComplexF64(x))
+    inside && abs(ζ₀) < 1 && return ζ₀
+    throw(ArgumentError("𝒱 at $x: points outside a domain are supported only for `ellipse` (affine map)"))
+  end
   z, ζ = vec(Ω.z), vec(Ω.ζ)
   ζ₀ = ζ[argmin(abs.(z .- x))]
   scale = maximum(abs, z)
@@ -286,11 +291,18 @@ function _volume_pq(Ω, geom::_MappedPQ, ζ₀, η)
   end
   F = Ω.f
   F isa WinslowMap || throw(ArgumentError("𝒱 at points: unsupported map"))
-  # The mean values of ∂F, ∂̄F along the segments (exact by the Gauss rule; see `_mean_value_tables`)
-  ng = length(F.tg)
-  pts = [e + F.tg[g] * (ζ₀ - e) for g = 1 : ng, e in η]
-  a, b = _derivatives(F, vec(pts))
-  return vec(sum(F.wg .* reshape(a, ng, :), dims=1)), vec(sum(F.wg .* reshape(b, ng, :), dims=1))
+  # The mean values of ∂F, ∂̄F along the segments, with the cutoff of the tables (see `_mean_values`, `_cut_split`)
+  ζ₀ = ComplexF64(ζ₀)
+  z₀, A₀, B₀ = _at(F, ζ₀)
+  rules = _winslow_rules()
+  P, Q = zeros(ComplexF64, length(η)), zeros(ComplexF64, length(η))
+  level = 1
+  for (i, e) in enumerate(η)
+    e = ComplexF64(e)
+    Pv, Qv, level, _ = _mean_values(F, ζ₀, z₀, A₀, B₀, e, F(e), rules, level)
+    P[i], Q[i] = e == ζ₀ ? (Pv, Qv) : _cut_split(Pv, Qv, ζ₀ - e, geom.map.cut)
+  end
+  return P, Q
 end
 
 # ---- Volume potentials at rim targets ------------------------------------------------------------------------------

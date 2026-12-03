@@ -157,24 +157,19 @@ function _winslow_domain(γ, Mℓ, Mₘ)
   D = disk(Mℓ, Mₘ)
   ζ, dζ = D.ζ, D.dζ
 
-  # The Jacobian of the computed map on the grid (and near the rim) must be positive
-  function jac(x)
-    a, b = _derivatives(F, x)
-    return abs2.(a) .- abs2.(b)
-  end
-  J = reshape(jac(vec(ζ)), size(ζ))
-  Jrim = minimum(jac(0.999 .* cis.(range(0, 2π, 8 * length(vec(γ)) + 1))))
-  min(minimum(J), Jrim) > 0 ||
-    throw(ArgumentError("the Winslow map of γ is not resolved (its Jacobian reaches $(min(minimum(J), Jrim)))"))
-
-  z = F(ζ)
+  # F and its derivatives on the grid (the Jacobian on the rim is checked by `winslowmap`)
+  z, a, b = _at(F, ζ)
+  J = abs2.(a) .- abs2.(b)
+  minimum(J) > 0 ||
+    throw(ArgumentError("the Winslow map of γ is not resolved (its Jacobian reaches $(minimum(J)))"))
   dz = J .* dζ
 
   even = findall(vec(D.even))
   Y, _ = _psh_factors(D)
   dw = vec(D.dw)
 
-  G = MappedKernels(D, _TabulatedDD(_mean_value_tables(F, vec(ζ))...), vec(J), Y, dw, even; name="Winslow map")
+  dd = _TabulatedDD(F, vec(ζ), (vec(z), vec(a), vec(b)))
+  G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
   K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
 
   df(x) = (∂(F, x), ∂̄(F, x))
