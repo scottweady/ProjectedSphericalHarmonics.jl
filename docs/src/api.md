@@ -65,6 +65,8 @@ solve
 ℬ
 𝒯
 volume_matrix
+line_matrix
+divdiff
 ```
 
 ## Shape derivatives
