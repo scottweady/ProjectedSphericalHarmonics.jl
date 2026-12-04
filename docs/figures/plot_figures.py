@@ -70,6 +70,35 @@ def polar(d, nr, *keys):
     return [d[k].reshape(-1, nr) for k in keys]
 
 
+# ---- the suspension of 8 ellipses of the hero (make_data.jl): |f|ω in the bodies, streamlines of the flow (width by
+# speed), the applied forces as arrows from the centers, and optionally the velocities ------------------------------
+def suspension_panel(ax, velocities=False):
+    fl = read("hero_flow.csv")
+    xs, ys = np.unique(fl["x"]), np.unique(fl["y"])
+    U = fl["ux"].reshape(len(ys), len(xs)); V = fl["uy"].reshape(len(ys), len(xs))
+    sp = np.hypot(U, V)
+    smax = np.nanpercentile(sp, 99)
+    lw = 0.25 + 1.1 * np.clip(np.nan_to_num(sp) / smax, 0, 1)
+    ax.streamplot(xs, ys, np.ma.masked_invalid(U), np.ma.masked_invalid(V), color=fs.GRAY, linewidth=lw,
+                  density=1.6, arrowsize=0.55, broken_streamlines=True)
+    bd = read("hero_bodies.csv")
+    norm = Normalize(0, bd["fw"].max())
+    mo = read("hero_motion.csv")
+    arrows = [("Fx", "Fy", fs.QUAL[3], 0.75)] + ([("Ux", "Uy", fs.QUAL[2], 2.0)] if velocities else [])
+    for i in np.unique(bd["body"]):
+        m = bd["body"] == i
+        X, Yb, Fw = polar({k: bd[k][m] for k in bd}, 31, "x", "y", "fw")
+        ax.pcolormesh(X, Yb, Fw, cmap=fs.FIELD, norm=norm, shading="gouraud", rasterized=True, zorder=3)
+        ax.plot(X[:, -1], Yb[:, -1], color=fs.INK, lw=0.7, zorder=4)
+        j = int(i) - 1      # arrows from the center
+        for kx, ky, c, scale in arrows:
+            ax.annotate("", xy=(mo["xc"][j] + scale * mo[kx][j], mo["yc"][j] + scale * mo[ky][j]),
+                        xytext=(mo["xc"][j], mo["yc"][j]), zorder=5,
+                        arrowprops=dict(arrowstyle="-|>", color=c, lw=1.1, mutation_scale=7, shrinkA=0, shrinkB=0))
+    ax.set_xlim(bd["x"].min() - 0.5, bd["x"].max() + 0.5); ax.set_ylim(bd["y"].min() - 0.4, bd["y"].max() + 0.4)
+    bare(ax)
+
+
 # ---- hero -----------------------------------------------------------------------------------------------------------
 def hero():
     fig = plt.figure(figsize=(fs.WIDTH * 1.2, 2.4))
@@ -87,29 +116,8 @@ def hero():
     ax0.set_xlim(-1.03, 1.03); ax0.set_ylim(-1.03, 1.03); bare(ax0)
     ax0.set_xlabel(r"$\mathrm{Re}\, y_9^3$ and the nodes, $M = 16$")
     fs.panel(ax0, "a")
-    # (b) a suspension of ellipses: |f|ω in the bodies, streamlines of the flow (width by speed) around them
-    fl = read("hero_flow.csv")
-    xs, ys = np.unique(fl["x"]), np.unique(fl["y"])
-    U = fl["ux"].reshape(len(ys), len(xs)); V = fl["uy"].reshape(len(ys), len(xs))
-    sp = np.hypot(U, V)
-    smax = np.nanpercentile(sp, 99)
-    lw = 0.25 + 1.1 * np.clip(np.nan_to_num(sp) / smax, 0, 1)
-    ax2.streamplot(xs, ys, np.ma.masked_invalid(U), np.ma.masked_invalid(V), color=fs.GRAY, linewidth=lw,
-                   density=1.6, arrowsize=0.55, broken_streamlines=True)
-    bd = read("hero_bodies.csv")
-    norm = Normalize(0, bd["fw"].max())
-    mo = read("hero_motion.csv")
-    for i in np.unique(bd["body"]):
-        m = bd["body"] == i
-        X, Yb, Fw = polar({k: bd[k][m] for k in bd}, 31, "x", "y", "fw")
-        ax2.pcolormesh(X, Yb, Fw, cmap=fs.FIELD, norm=norm, shading="gouraud", rasterized=True, zorder=3)
-        ax2.plot(X[:, -1], Yb[:, -1], color=fs.INK, lw=0.7, zorder=4)
-        j = int(i) - 1      # the applied force, from the center
-        ax2.annotate("", xy=(mo["xc"][j] + 0.75 * mo["Fx"][j], mo["yc"][j] + 0.75 * mo["Fy"][j]),
-                     xytext=(mo["xc"][j], mo["yc"][j]), zorder=5,
-                     arrowprops=dict(arrowstyle="-|>", color=fs.QUAL[3], lw=1.1, mutation_scale=7, shrinkA=0, shrinkB=0))
-    ax2.set_xlim(bd["x"].min() - 0.5, bd["x"].max() + 0.5); ax2.set_ylim(bd["y"].min() - 0.4, bd["y"].max() + 0.4)
-    bare(ax2)
+    # (b) a suspension of ellipses
+    suspension_panel(ax2)
     ax2.set_xlabel(r"8 ellipses under applied forces (arrows): $|f|\,w$ and the flow")
     fs.panel(ax2, "b")
     fs.save(fig, "hero")
@@ -230,40 +238,6 @@ def field(ax, name, nr, cmap, signed=False, rim=True, cbar=None):
     return pc
 
 
-def examples_eigenfunctions():
-    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.6), gridspec_kw=dict(width_ratios=[1, 1.25]))
-    field(axs[0], "ex_eig_field.csv", 41, fs.DIV, signed=True, cbar=r"$\mathrm{Re}\, y_5^3$")
-    axs[0].set_xlabel(r"$y_5^3$ on the disk"); fs.panel(axs[0], "a")
-    d = read("ex_eig_error.csv")
-    ax = axs[1]
-    for k, (col, lab) in enumerate([("err_S", r"$\mathcal{S}[y/w]$"), ("err_Sinv", r"$\mathcal{S}^{-1}[y]$")]):
-        m = d[col] > 0
-        ax.plot(d["w"][m], d[col][m], "o", color=fs.QUAL[k], ms=1.6, mew=0, label=lab, alpha=0.8)
-    loglog(ax); ax.set_ylim(1e-19, 1e-7)
-    ax.set_xlabel(r"weight, $w = \sqrt{1 - r^2}$"); ax.set_ylabel("error at the nodes")
-    ax.legend(loc="upper right", markerscale=2.5); fs.panel(ax, "b")
-    fig.tight_layout(w_pad=1.5)
-    fs.save(fig, "examples-eigenfunctions")
-
-
-def examples_poisson():
-    fig, axs = plt.subplots(1, 3, figsize=(fs.WIDTH * 1.25, 2.6), gridspec_kw=dict(width_ratios=[1, 1, 1.15]))
-    field(axs[0], "ex_poisson_field1.csv", 41, fs.FIELD, cbar=r"$u$")
-    axs[0].set_xlabel(r"$\Delta u = -1$, $u = 0$ on the rim"); fs.panel(axs[0], "a")
-    field(axs[1], "ex_poisson_field2.csv", 41, fs.DIV, signed=True, cbar=r"$u$")
-    axs[1].set_xlabel(r"$u = e^x \sin y + \cos(2x + y)$"); fs.panel(axs[1], "b")
-    d = read("ex_poisson_conv.csv")
-    ax = axs[2]
-    for k, (case, lab) in enumerate([("f = -1", r"$u = (1 - r^2)/4$"), ("manufactured", r"$u = e^x \sin y + \cos(2x + y)$")]):
-        m = d["case"] == case
-        fs.line(ax, d["M"][m], d["error"][m], fs.QUAL[k], label=lab)
-    logy(ax); ax.set_xticks([4, 8, 16, 24, 32])
-    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel(r"max relative error, $u$")
-    ax.legend(loc="upper right", fontsize=7.5); fs.panel(ax, "c")
-    fig.tight_layout(w_pad=1.0)
-    fs.save(fig, "examples-poisson")
-
-
 def examples_stokes():
     d = read("ex_stokes_profile.csv")
     fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.7))
@@ -277,7 +251,7 @@ def examples_stokes():
             c = fs.QUAL[k + 2 * (ax is axs[1])]
             motion, comp = case.split(", ")
             sel = np.abs(s) < 0.995
-            ax.plot(s[sel][::4], f[sel][::4], "o", color=c, ms=2.4, mew=0, label=f"{motion}, ${comp}$")
+            ax.plot(s[sel], f[sel], "o", color=c, ms=2.4, mew=0, label=f"{motion}, ${comp}$")
             fs.ref(ax, s, ex, zorder=4, label="closed form" if k == len(cases) - 1 else None)
         ax.set_xlim(-1, 1); ax.set_ylim(-25, 25)
         ax.axhline(0, color=fs.GRAY, lw=0.5, zorder=0)
@@ -292,29 +266,23 @@ def examples_stokes():
 def examples_ellipse():
     fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.7), gridspec_kw=dict(width_ratios=[1.25, 1]))
     ax = axs[0]
-    n = read("ex_ellipse_nodes.csv")
-    err = np.maximum(n["err"], 1e-17)
-    o = np.argsort(err)                                      # the largest errors on top
-    sc = ax.scatter(n["x"][o], n["y"][o], c=err[o], s=3.5, cmap=fs.FIELD, norm=LogNorm(1e-14, err.max()), lw=0,
-                    rasterized=True)
+    X, Y, V = polar(read("ex_ellipse_field.csv"), 41, "x", "y", "value")
+    pc = ax.pcolormesh(X, Y, V, cmap=fs.FIELD, norm=LogNorm(V.min(), V.max()), shading="gouraud", rasterized=True)
     ax.plot(1.5 * np.cos(TH), np.sin(TH), color=fs.INK, lw=0.8)
     bare(ax)
-    cb = fig.colorbar(sc, ax=ax, shrink=0.75, pad=0.03, aspect=18)
+    cb = fig.colorbar(pc, ax=ax, shrink=0.75, pad=0.03, aspect=18)
     cb.outline.set_edgecolor(fs.INK); cb.outline.set_linewidth(0.6); cb.ax.tick_params(labelsize=7.5, width=0.6, length=2.5)
-    cb.set_label(r"relative error, $w_e\,\sigma$", fontsize=8.5)
-    ax.set_xlabel(r"the nodes of domain$(\gamma, 32)$, $a/b = 1.5$"); fs.panel(ax, "a")
+    cb.set_ticks([1, 2, 5, 10]); cb.set_ticklabels(["1", "2", "5", "10"]); cb.ax.minorticks_off()
+    cb.set_label(r"charge density, $\sigma$", fontsize=8.5)
+    ax.set_xlabel(r"$\mathcal{S}^{-1}[1]$ by domain$(\gamma, 32)$, $a/b = 1.5$"); fs.panel(ax, "a")
     ax = axs[1]
-    d = read("ex_ellipse_conv.csv")
+    d = read("ex_ellipse_radius.csv")
     for k, mp in enumerate(["ellipse", "domain"]):
-        c = fs.QUAL[k]
-        m = (d["map"] == mp) & (d["quantity"] == "density")
-        fs.line(ax, d["M"][m], d["error"][m], c, label=f"{mp}, density")
-        m = (d["map"] == mp) & (d["quantity"] == "drag")
-        ax.plot(d["M"][m], d["error"][m], "--o", color=c, mfc="none", mec=c, label=f"{mp}, drag")
-    logy(ax); ax.set_xticks([8, 16, 24, 32, 40])
-    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel("relative error")
-    lo, hi = ax.get_ylim(); ax.set_ylim(lo, hi * 1e3)
-    ax.legend(loc="upper left", fontsize=7.5, ncol=2, columnspacing=1.0, handlelength=1.6); fs.panel(ax, "b")
+        m = d["map"] == mp
+        fs.line(ax, d["r"][m], d["err"][m], fs.QUAL[k], ms=2.5, label=mp)
+    logy(ax); ax.set_xlim(0, 1)
+    ax.set_xlabel(r"radius in the reference disk, $r$"); ax.set_ylabel(r"relative error, $w_e\,\sigma$")
+    ax.legend(loc="upper left", fontsize=7.5); fs.panel(ax, "b")
     fig.tight_layout(w_pad=1.5)
     fs.save(fig, "examples-ellipse")
 
@@ -374,33 +342,27 @@ def examples_concentration():
     fs.save(fig, "examples-concentration")
 
 
-def examples_droplet():
-    d = read("ex_droplet_rates.csv")
-    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.6))
+def examples_suspension():
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH * 1.2, 2.6), gridspec_kw=dict(width_ratios=[2.0, 1]))
     ax = axs[0]
-    ax.axhline(0, color=fs.GRAY, lw=0.5, zorder=0)
-    fs.line(ax, d["m"], d["computed"], fs.QUAL[0], label=r"computed, $M = 32$")
-    m = ~np.isnan(d["closed_form"])
-    ax.plot(d["m"][m], d["closed_form"][m], "o", color=fs.INK, mfc="none", mec=fs.INK, ms=5.5, mew=0.9,
-            label=r"closed form, $\sigma_b$")
-    ax.set_xticks(range(0, 9))
-    ax.set_xlabel(r"azimuthal mode, $m$"); ax.set_ylabel(r"growth rate, $\sigma_m$")
-    ax.legend(loc="lower right"); fs.panel(ax, "a")
+    suspension_panel(ax, velocities=True)
+    ax.plot([], [], color=fs.QUAL[3], lw=1.1, label="applied force")
+    ax.plot([], [], color=fs.QUAL[2], lw=1.1, label=r"velocity ($\times 2$)")
+    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), fontsize=7.5, ncol=2, frameon=False, borderaxespad=0.2)
+    ax.set_xlabel(r"$|f|\,w$ in the bodies and the flow, $M = 16$"); fs.panel(ax, "a")
     ax = axs[1]
-    err = np.abs(d["computed"] - d["closed_form"])
-    fs.line(ax, d["m"][m], err[m], fs.QUAL[0], label=r"$|\sigma_m - \sigma_b|$")
-    fs.line(ax, d["m"][~m], np.abs(d["computed"][~m]), fs.QUAL[1], label=r"$|\sigma_m|$ (exact: 0)")
-    logy(ax, 1); ax.set_xticks(range(0, 9))
-    lo, hi = ax.get_ylim(); ax.set_ylim(lo / 3, hi * 3)
-    ax.set_xlabel(r"azimuthal mode, $m$"); ax.set_ylabel("error")
-    ax.legend(loc="upper left"); fs.panel(ax, "b")
-    fig.tight_layout(w_pad=1.5)
-    fs.save(fig, "examples-droplet")
+    d = read("ex_susp_conv.csv")
+    fs.line(ax, d["M"], d["difference"], fs.ACCENT)
+    logy(ax); ax.set_xticks([4, 8, 12, 16, 20])
+    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel("relative difference from $M = 24$")
+    fs.panel(ax, "b")
+    fig.tight_layout(w_pad=1.0)
+    fs.save(fig, "examples-suspension")
 
 
 FIGURES = {"hero": [hero], "convergence": [convergence], "suspension": [suspension],
-           "examples": [examples_eigenfunctions, examples_poisson, examples_stokes, examples_ellipse,
-                        examples_pinwheel, examples_concentration, examples_droplet]}
+           "examples": [examples_stokes, examples_ellipse, examples_pinwheel, examples_suspension,
+                        examples_concentration]}
 for name in sys.argv[1:] or FIGURES:
     for draw in FIGURES[name]:
         draw()

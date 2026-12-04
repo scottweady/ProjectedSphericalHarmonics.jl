@@ -6,7 +6,7 @@
 using ProjectedSphericalHarmonics
 
 println("Discretizing...")
-D = disk(128, 64)
+D = disk(16, 8)
 x, y = real.(D.ζ), imag.(D.ζ)
 
 # In-plane motion on the surface of a fluid (the default: μ_bottom = 1, μ_top = 0). Exact: 16/3 for both.

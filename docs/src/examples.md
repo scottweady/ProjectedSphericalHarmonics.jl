@@ -1,60 +1,32 @@
 # Examples
 
-The scripts in `examples/` check the package against exact solutions. They have their own environment: from the
-package root, run `julia --project=examples -e 'using Pkg; Pkg.instantiate()'` once, then
-`julia --project=examples examples/<name>.jl`. Below, each script's key lines are followed by its output, from a
-laptop. Each script takes 8–20 s, most of it compilation, except the pinwheel. The figures are drawn from the
-same computations, with the resolution varied where they show convergence (`docs/figures/make_examples_data.jl`).
+The scripts in `examples/` check the package against exact solutions, or by refinement where there is none. They
+have their own environment: from the package root, run `julia --project=examples -e 'using Pkg; Pkg.instantiate()'`
+once, then `julia --project=examples examples/<name>.jl`. Below, each script's key lines are followed by its output,
+from a laptop. Each script takes 8–20 s, most of it compilation, except the pinwheel and the suspension. The figures
+are drawn from the same computations, with the resolution varied where they show convergence
+(`docs/figures/make_examples_data.jl`). The folder has more scripts than this page describes, among them
+`poisson.jl` (the Poisson problem on the disk) and `microbial_droplet.jl` (the stability of a growing droplet).
 
-## Eigenfunctions of the single layer (`eigenfunctions.jl`)
+## Capacitance of a disk (`capacitance.jl`)
 
-Applies `𝒮` to ``y_5^3/w`` and `𝒮⁻¹` to ``y_5^3``, and compares with the eigenvalue relation
-``\mathcal{S}[y_\ell^m/w] = (\lambda_\ell^m/4)\, y_\ell^m``:
-
-```julia
-D = disk(64, 16)
-ζ, w = D.ζ, D.w
-
-l, m = 5, 3
-u = ylm(l, m, ζ)
-
-err = 𝒮(u ./ w, D) - (λlm(l, m) * u / 4.0)
-err = 𝒮⁻¹(u, D) - (4.0 / λlm(l, m)) * (u ./ w)
-```
-
-```
-Max error in 𝒮 for (l,m) = (5,3): 4.4e-16
-Max error in 𝒮⁻¹ for (l,m) = (5,3): 4.2e-9
-```
-
-The inverse's error comes from dividing by ``w`` near the rim, where ``w`` is small, which amplifies rounding.
-The figure shows ``y_5^3`` (a) and the error at each node against ``w`` (b): the error of `𝒮` is rounding everywhere,
-and the error of `𝒮⁻¹` grows toward the rim, from 1e-12 inside to 4e-9 at the outermost ring of nodes.
-
-![Two panels: the real part of the projected spherical harmonic of degree 5 and order 3 on the disk; the error at the nodes against the weight w, near 1e-16 for the single layer and growing from 1e-12 to 4e-9 toward the rim for its inverse](assets/examples-eigenfunctions-light.png)
-![Two panels: the real part of the projected spherical harmonic of degree 5 and order 3 on the disk; the error at the nodes against the weight w, near 1e-16 for the single layer and growing from 1e-12 to 4e-9 toward the rim for its inverse](assets/examples-eigenfunctions-dark.png)
-
-## The Poisson problem (`poisson.jl`)
-
-Solves ``\Delta u = -1`` in the disk with ``u = 0`` on the rim, against ``u = (1 - r^2)/4``:
+Solves ``\mathcal{S}[\sigma] = 1`` on the unit disk for the charge density at unit potential, against the closed
+form ``\sigma = 4/(\pi w)``, which is infinite at the rim, and the capacitance ``\int \sigma = 8``:
 
 ```julia
-D = disk(64, 16)
-u = Δ⁻¹(-1, 0, D)                  # right-hand side f = -1, boundary data g = 0
-err = maximum(abs.(u .- 0.25 * (1 .- abs2.(D.ζ))))
+D = disk(32)
+σ = 𝒮⁻¹(1.0, D)                                     # charge density at unit potential
+err = maximum(abs.(σ .- 4 ./ (π .* D.w)) .* D.w)
+C = real(integral(σ, D))                            # the capacitance
 ```
 
 ```
-Max error in Δ⁻¹ for f = -1, g = 0: 6.0e-15
+Max error in w σ: 6.6e-13
+Capacitance: 7.999999999999887, error: 1.1e-13
 ```
 
-The solution is a polynomial, which the expansion represents exactly at any resolution, so the error is rounding at
-every ``M`` (a, c). The figure also solves a problem whose solution is not a polynomial, ``u = e^x \sin y +
-\cos(2x + y)``, with ``f = -5\cos(2x + y)`` and ``g = u`` on the rim (b). Its error falls geometrically and reaches
-rounding at ``M = 16`` (c).
-
-![Three panels: the solution (1 - r^2)/4 on the disk; the solution e^x sin y + cos(2x + y) on the disk; the maximum relative error against M, at rounding for the first at every M, and falling geometrically from 1e-2 at M = 4 to 1e-14 at M = 16 for the second](assets/examples-poisson-light.png)
-![Three panels: the solution (1 - r^2)/4 on the disk; the solution e^x sin y + cos(2x + y) on the disk; the maximum relative error against M, at rounding for the first at every M, and falling geometrically from 1e-2 at M = 4 to 1e-14 at M = 16 for the second](assets/examples-poisson-dark.png)
+The density has the edge singularity ``1/w`` of every single-layer density, which the expansion carries in its
+basis: ``w\,\sigma = 4/\pi`` is a single mode, so there is no truncation error at any ``M``.
 
 ## Drag and torque on a disk (`stokes.jl`)
 
@@ -64,7 +36,7 @@ space: broadside, with drag ``16\mu``, and tilting about a diameter, with torque
 density is ``f_z = 2\mu\, \mathcal{S}^{-1}[u_z]``.
 
 ```julia
-D = disk(128, 64)
+D = disk(16, 8)
 x, y = real.(D.ζ), imag.(D.ζ)
 
 # in-plane, under a stress-free surface
@@ -84,15 +56,15 @@ Tx = real(sum(y .* f[3] .* D.dζ))                      # 32μ/3
 ```
 
 ```
-force on a translating disk: 5.333333333336814
-torque on a rotating disk: 5.333333333338558
-force on a disk moving broadside: 16.000000000010445
-torque on a tilting disk: 10.666666666676285
+force on a translating disk: 5.333333333333317
+torque on a rotating disk: 5.3333333333333055
+force on a disk moving broadside: 15.99999999999997
+torque on a tilting disk: 10.6666666666665
 ```
 
 The force densities are ``8/(3\pi w)`` (translating), ``(4/\pi)(-y, x)/w`` (rotating), ``8/(\pi w)`` (broadside) and
 ``(16/\pi)\, y/w`` (tilting), single modes of the expansion. The computed densities match them at every node, to
-1e-10 at the outermost nodes where ``1/w`` is largest. Since each density is a single mode, the error is rounding
+5e-11 at the outermost nodes, where ``1/w`` is largest. Since each density is a single mode, the error is rounding
 at every ``M``, and there is no convergence to show.
 
 ![Two panels of force density along a diameter of the disk, computed at the nodes and the closed forms as dashed lines: in plane, the translating and rotating disks; out of plane, the broadside and tilting disks. All blow up like 1/w at the rim](assets/examples-stokes-light.png)
@@ -130,12 +102,16 @@ Error in drag force on an ellipse: 9.9e-14
 ```
 
 The affine map is exact, and ``w_e\,\sigma`` is constant, a single mode of the expansion. So `ellipse` has no
-truncation error at any ``M``: its errors are rounding, which grows with ``M`` (b). Sampled as ``a\cos t + i b \sin
-t``, the ellipse's Winslow map is the same affine map, so `domain` gives the same drag, and a charge density that
-agrees to about 1e-8. Its error is largest at the outermost ring of nodes (a) and also grows with ``M``.
+truncation error at any ``M``: its errors are rounding. Sampled as ``a\cos t + i b \sin t``, the ellipse's Winslow
+map is the same affine map, so `domain` gives the same drag and charge density (a). The error of ``w_e\,\sigma``
+stays at rounding level to within a few rings of the rim, then rises at the last rings (b). That rise is in the
+check, not in ``\sigma``: evaluating ``w_e`` at a node amplifies an error in its position by ``1/w_e^2``, about 6e5
+at the outermost ring. The nodes of `ellipse` are off by rounding, about 1e-16. The Winslow map places those of
+`domain` about 6e-15 from the affine ones. Measured against the weight of the reference disk instead, the error of
+`domain` is below 3e-13 at every node.
 
-![Two panels: the nodes of the Winslow-map discretization of the ellipse at M = 32, colored by the relative error of the charge density, 1e-14 inside and 1e-8 at the outermost ring; the relative errors of the charge density and the drag against M for both discretizations, growing from rounding at M = 4](assets/examples-ellipse-light.png)
-![Two panels: the nodes of the Winslow-map discretization of the ellipse at M = 32, colored by the relative error of the charge density, 1e-14 inside and 1e-8 at the outermost ring; the relative errors of the charge density and the drag against M for both discretizations, growing from rounding at M = 4](assets/examples-ellipse-dark.png)
+![Two panels: the charge density on the ellipse by the Winslow-map discretization at M = 32, about 1 inside and growing toward the rim; the largest relative error of the charge density on each ring of nodes against the radius of the reference disk, for both discretizations, near 1e-13 to 1e-14 inside and rising at the rim to 1e-10 for ellipse and 1e-8 for domain](assets/examples-ellipse-light.png)
+![Two panels: the charge density on the ellipse by the Winslow-map discretization at M = 32, about 1 inside and growing toward the rim; the largest relative error of the charge density on each ring of nodes against the radius of the reference disk, for both discretizations, near 1e-13 to 1e-14 inside and rising at the rim to 1e-10 for ellipse and 1e-8 for domain](assets/examples-ellipse-dark.png)
 
 ## A pinwheel (`pinwheel.jl`)
 
@@ -206,50 +182,43 @@ approaches its limit ``8`` monotonically, with ``1 - Q/8`` falling like ``\beta^
 ![Two panels: the density along a radius for beta = 0.1, 1, 10 and 100, approaching 4/(pi w) inside the disk; against beta, the relative deficit of the total charge, falling monotonically, and the difference at the center, which dips near beta = 3, with GMRES iteration counts from 3 to 17](assets/examples-concentration-light.png)
 ![Two panels: the density along a radius for beta = 0.1, 1, 10 and 100, approaching 4/(pi w) inside the disk; against beta, the relative deficit of the total charge, falling monotonically, and the difference at the center, which dips near beta = 3, with GMRES iteration counts from 3 to 17](assets/examples-concentration-dark.png)
 
-## Stability of a growing droplet (`microbial_droplet.jl`)
+## A suspension of ellipses (`suspension.jl`)
 
-A linear stability calculation that combines most of the Laplace operators. A droplet grows from a uniform
-concentration with buoyant forcing (``\mathrm{Ra} = \beta = 1``, ``\gamma = 0``). Its base state is built from:
-- the volume potentials `𝒱` and `ℬ`;
-- `𝒩⁻¹` for the pressure;
-- `𝒮` for the stream function;
-- `∂n` for the normal velocity of the rim.
-
-The perturbation for each azimuthal mode ``m`` comes from the shape derivatives `δ𝒩`, `δ𝒮`, `δ𝒱` and `δℬ`:
+Eight ellipses with ``a = 1``, ``b = 0.45``, placed at random on the surface of the fluid, each under a unit force in
+a random direction and a random torque. The bodies move together, coupled by the flow:
+`suspension_mobility_solve` finds the force density on each and the velocities ``(U_x, U_y, \omega)`` of all of them.
+Its cross terms are a fast sum (Ewald), corrected by close evaluation where bodies are near each other:
 
 ```julia
-D = disk(32)
+F = [[cos(φ), sin(φ), 0.5 * randn(rng)] for φ in 2π .* rand(rng, 8)]       # [Fx, Fy, T] on each body
 
-# base state
-σ₀ = 2β
-f₀ = (γ / 2β) * σ₀ .+ (Ra / 16) * 𝒱(σ₀, D)
-p₀ = -𝒩⁻¹(f₀, D)                                        # pressure
-ψ₀ = 𝒮(p₀, D) .+ (Ra / 16) * ℬ(σ₀, D)
-U₀ = -∂n(ψ₀, D)                                         # normal velocity of the rim
-
-# perturbation of mode m
-f₁ = δ𝒩(p₀, m, D) .+ (Ra / 16) * δ𝒱(σ₀, m, D)
-p₁ = -𝒩⁻¹(f₁, D)
-ψ₁ = 𝒮(p₁, D) .+ δ𝒮(p₀, m, D) .+ (Ra / 16) * δℬ(σ₀, m, D)
-U₁ = -(m + 1) * U₀ .- ∂n(ψ₁, D)
-σₘ = real(U₁[1])                                        # growth rate of mode m
+velocities(M) = suspension_mobility_solve(xcm, θcm, nothing, nothing, F, ellipse(a, b, M);
+                                          eps=1e-10, gmrestol=1e-10)[2]
+U = velocities(16)                                                         # U[i] = [Ux, Uy, ω]
 ```
 
-The script prints ``\sigma_m`` for ``m = 0, \dots, 8``. For ``m \ge 2`` these agree to 2–5e-6 with the closed form
-``\sigma_b = \frac{\beta\,\mathrm{Ra}}{96}\left(\frac{m\,\lambda_1^0\lambda_m^m}{4} - \frac{9}{2(m - 1)(2m +
-1)}\right)``, which the script computes but does not print (``-0.0015625`` at ``m = 2``, ``0.0064174`` at
-``m = 3``). The rates for ``m = 0`` and ``1``, about 1e-6, are zero up to the same error.
-
 ```
-(m, σₘ) = (2, -0.001560448350202179)
-(m, σₘ) = (3, 0.006420022296074067)
-(m, σₘ) = (4, 0.009660193515409412)
-…
-(m, σₘ) = (8, 0.015975572486573913)
+Velocities at M = 16:
+  body 1: U = ( 0.409393, -0.150127), ω = -0.229680
+  body 2: U = ( 0.159109, -0.227991), ω = -0.015356
+  body 3: U = ( 0.340657,  0.060033), ω = -0.063739
+  body 4: U = ( 0.338263, -0.022290), ω = -0.567662
+  body 5: U = (-0.017520, -0.229855), ω =  0.211623
+  body 6: U = ( 0.311416,  0.016950), ω = -0.226092
+  body 7: U = ( 0.046492, -0.334001), ω = -0.415176
+  body 8: U = ( 0.293668, -0.283591), ω = -0.148898
+M =  4, difference from M = 24: 9.1e-05
+M =  8, difference from M = 24: 7.6e-07
+M = 12, difference from M = 24: 1.2e-08
+M = 16, difference from M = 24: 1.1e-10
 ```
 
-The figure compares the rates with the closed form (a) and shows the differences, 2–5e-6 for ``m \ge 2`` and the
-rates for ``m = 0, 1`` (b).
+There is no closed form, so the script refines the resolution ``M`` of every body. The velocities converge
+geometrically, by about a factor of 10 for every increase of 2 in ``M``, and reach 8e-13 at ``M = 20`` with the
+solver tolerances at 1e-12 (b). The velocities turn away from the applied forces by 4° to 35° (a): an ellipse moves
+at an angle to the force on it, and each body is carried by the flow of the others. The figure's flow is a direct
+sum over the nodes of every body, with the closed-form exterior map of an ellipse near it. This script takes about 1
+minute.
 
-![Two panels: the growth rate against the azimuthal mode m from 0 to 8, computed and closed form, negative at m = 2 and increasing after; the difference from the closed form, 2e-6 to 5e-6 for m at least 2, and the rates for m = 0 and 1, about 1e-6](assets/examples-droplet-light.png)
-![Two panels: the growth rate against the azimuthal mode m from 0 to 8, computed and closed form, negative at m = 2 and increasing after; the difference from the closed form, 2e-6 to 5e-6 for m at least 2, and the rates for m = 0 and 1, about 1e-6](assets/examples-droplet-dark.png)
+![Two panels: eight ellipses on the surface of the fluid with the streamlines of the flow around them, colored inside by the force density times w, with arrows for the applied forces and for the velocities; the relative difference of the velocities from M = 24 against M, falling geometrically from 1e-4 at M = 4 to 1e-12 at M = 20](assets/examples-suspension-light.png)
+![Two panels: eight ellipses on the surface of the fluid with the streamlines of the flow around them, colored inside by the force density times w, with arrows for the applied forces and for the velocities; the relative difference of the velocities from M = 24 against M, falling geometrically from 1e-4 at M = 4 to 1e-12 at M = 20](assets/examples-suspension-dark.png)
