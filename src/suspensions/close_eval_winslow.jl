@@ -13,7 +13,7 @@ spacing h_L = 2π/(2L+1) of a grid of degree L:
 - closer: the target is x = F(ξ), |ξ| > 1, with F continued off the disk. With the divided differences
   x - F(η) = PΔ + Q Δ̄, Δ = ξ - η, the kernels are Σₖ cₖ(μ) e^{2ikϕ}/|Δ| times smooth factors (μ = Q/P, see
   `MappedKernels`), and the integral of e^{2ikϕ}/|Δ| against each y_ℓ^m/ω is the closed form ψ_ℓ^{m,2k}(ξ) of
-  `exterior_map`. The product of cₖ with the density is expanded in the even PSH of a finer disk (`Mq`), as it needs
+  close_eval.jl. The product of cₖ with the density is expanded in the even PSH of a finer disk (`Mq`), as it needs
   more modes than the density where the map is strongly deformed.
 - closer, where the continuation is rejected: node sum on the grid of degree 512, with a warning.
 
@@ -436,18 +436,15 @@ function close_eval_plan(G::WinslowGeometry, xcm, θcm, Ω; close_radius=CLOSE_R
   δ = close_radius * 2π / (2Ω.Mₘ + 1)
   reach = 2G.R + δ * maximum(G.γ′)
   zb = vec(Ω.z)
-  plan = CloseEvalPair[]
-  for i in eachindex(xcm), j in eachindex(xcm)
-    (i == j || abs(xcm[i] - xcm[j]) > reach) && continue
+  return _close_eval_pairs(xcm, reach) do i, j
     z = cis(-θcm[j]) .* (xcm[i] .+ cis(θcm[i]) .* zb .- xcm[j])
     ws = Vector{Tuple{Float64, Float64}}(undef, length(z))
     Threads.@threads for k in eachindex(z)
       ws[k] = _boundary_distance(G, z[k])
     end
-    any(_inside(G, z[k], ws[k]) for k in eachindex(z) if abs(z[k]) <= G.R) && throw(ArgumentError("bodies $i and $j overlap"))
+    any(_inside(G, z[k], ws[k]) for k in eachindex(z) if abs(z[k]) <= G.R) && return :overlap
     tidx = findall(w -> w[1] < δ, ws)
-    isempty(tidx) && continue
-    push!(plan, CloseEvalPair(i, j, tidx, exterior_map(G, Ω, z[tidx], ws[tidx])))
+    isempty(tidx) && return nothing
+    CloseEvalPair(i, j, tidx, exterior_map(G, Ω, z[tidx], ws[tidx]))
   end
-  return plan
 end

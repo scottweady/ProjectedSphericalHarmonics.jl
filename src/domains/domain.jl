@@ -26,7 +26,8 @@ struct Domain
   K̂_N
   K̂_G
   ext       # EllipseGeometry for close evaluation, or nothing
-  factors   # LU factorizations of the operators, made by `solve` on first use
+  factors   # cache made on first use: LU factorizations of the operators (`solve`), and the close-evaluation
+            # geometry of a Winslow domain (`exterior_geometry`)
 end
 
 Domain(D, f, df, z, dz, K_S, K_N, K_G, K̂_S, K̂_N, K̂_G, ext) =

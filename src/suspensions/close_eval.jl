@@ -1,27 +1,34 @@
 using SpecialFunctions: loggamma, logabsgamma
 
 #=
-Close evaluation of the Stokes single layer of an ellipse at points off the ellipse.
+Close evaluation of the Stokes single layer of a body at points of another body near it: the part shared by all bodies.
 
-For a target x outside ellipse j, set ξ = diag(1/a, 1/b) Q(θⱼ)ᵀ (x - xcmⱼ) = r e^{iϑ}, r > 1.
-In the source body frame the velocity due to f = f̃/ω, with f̃ the (even) PSH coefficients,
-is
+The node sum of a source body is inaccurate at targets closer to it than a few grid spacings. `close_eval_plan` finds
+those targets for each pair of bodies (i, j) and builds, once per solve, a dense map from the even PSH coefficients of
+f·ω on body j to the velocity at the near targets of body i (`CloseEvalPair`). `close_eval_correct!` applies the maps
+and subtracts the node sum at those targets. Each geometry supplies its own `close_eval_plan` and `exterior_map`:
+disks and ellipses (`EllipseGeometry`, close_eval_ellipse.jl) and Winslow domains (`WinslowGeometry`,
+close_eval_winslow.jl); `exterior_geometry` chooses it.
 
-    u(x) = Σ_{ℓ,m} Σ_{n even} Â_n f̃_ℓ^m ψ_ℓ^{m,n}(ξ),
+Both use the closed form of the single layer of the unit disk off the disk. For ξ = r e^{iϑ}, r > 1, the integral of
+e^{inϕ}/|ξ - η| against y_ℓ^m(η)/ω(η) over the disk is
 
     ψ_ℓ^{m,n}(ξ) = (√π/4) χ_{m+n} (-1)^{(ℓ-m)/2} y_ℓ^m|_rim e^{i(m+n)ϑ} Γ((ℓ+k+1)/2) F_ℓ^k(r),
 
     F_ℓ^k(r) = r^{-ℓ-1} / (Γ((k-ℓ+1)/2) Γ(ℓ+3/2)) ₂F₁((ℓ+k+1)/2, (ℓ-k+1)/2; ℓ+3/2; 1/r²),
 
-with k = |m+n|, χ_M = 1 for M ≥ 0 and (-1)^M for M < 0, and Â_n the Fourier coefficients
-of A₀ (see `EllipseGeometry`). Terms with k > ℓ do not vanish outside the disk.
+with ϕ = arg(ξ - η), k = |m+n| and χ_M = 1 for M ≥ 0, (-1)^M for M < 0. Terms with k > ℓ do not vanish outside the
+disk. `exterior_radial_table` gives the radial factors Γ((ℓ+k+1)/2) F_ℓ^k(r).
 =#
 
 """
-Default near-target radius `c`: targets of body i are corrected for source body j when
-|ξⱼ| - 1 < c h κ, with h = 2π/(2Mₘ+1) the azimuthal node spacing and κ = max(a,b)/min(a,b).
+Default near-target radius `c`, in units of the azimuthal node spacing h = 2π/(2Mₘ+1). Targets of body i are
+corrected for source body j when they are closer to j than c h, with the distance measured by the geometry of j:
+- disks and ellipses: |ξⱼ| - 1 < c h κ, in the normalized coordinates ξⱼ of j, with κ = max(a,b)/min(a,b);
+- Winslow domains: min_t |x - γ(t)|/|γ′(t)| < c h, along the boundary γ of j (no κ).
+So an ellipse from `ellipse` and the same ellipse from `domain` do not correct the same targets.
 
-Measured relative error of the node quadrature at |ξ| - 1 = c h κ (smooth random density):
+Measured relative error of the node quadrature at |ξ| - 1 = c h κ, for ellipses (smooth random density):
 
 | a/b | M  | c = 4  | c = 6  | c = 8  |
 |-----|----|--------|--------|--------|
@@ -102,64 +109,6 @@ end
 exterior_radial_table(L, kmax, r) = exterior_radial_table!(zeros(L + 1, kmax + 1), L, kmax, r)
 
 """
-    exterior_map(geom, Ω, ξ)
-
-Dense map from the even PSH coefficients [f̃ₓ[even]; f̃ᵧ[even]] of f·ω on an ellipse to
-the velocity (ux; uy) at points ξ outside the unit disk, in normalized coordinates
-ξ = Re(z)/a + i Im(z)/b of the ellipse's body frame. The velocity is in the body frame.
-
-# Arguments
-- `geom` : `EllipseGeometry` of the source ellipse
-- `Ω`    : domain discretization (provides the PSH modes)
-- `ξ`    : complex vector of normalized target points, |ξ| > 1
-
-# Returns
-- complex matrix of size (2 length(ξ)) × (2 length(Ω.idx_even))
-"""
-function exterior_map(geom::EllipseGeometry, Ω, ξ::AbstractVector)
-
-  ns, (Â11, Â12, Â22) = geom.ns, geom.Â
-  L, Mₘ = Ω.Mℓ, Ω.Mₘ
-  nmax = maximum(ns)
-  kmax = Mₘ + nmax
-
-  CI = CartesianIndices(Ω.shp)
-  modes = [(Ω.Lspan[CI[ci][1]], Ω.Mspan[CI[ci][2]]) for ci in Ω.idx_even]
-  pre   = [sqrt(π) / 4 * (-1)^((l - m) ÷ 2) * _yrim(l, m) for (l, m) in modes]
-  Ne, Nt = length(modes), length(ξ)
-
-  T = zeros(ComplexF64, 2Nt, 2Ne)
-
-  Threads.@threads for t in 1 : Nt
-
-    r, ϑ = abs(ξ[t]), angle(ξ[t])
-    G = exterior_radial_table(L, kmax, r)
-
-    # χ_M e^{iMϑ} for M = -kmax, …, kmax
-    E = [_χ(M) * cis(M * ϑ) for M in -kmax : kmax]
-
-    for (p, (l, m)) in enumerate(modes)
-      s11 = s12 = s22 = zero(ComplexF64)
-      for (q, n) in enumerate(ns)
-        M = m + n
-        ψ = E[M + kmax + 1] * G[l + 1, abs(M) + 1]
-        s11 += Â11[q] * ψ
-        s12 += Â12[q] * ψ
-        s22 += Â22[q] * ψ
-      end
-      T[t, p]           = pre[p] * s11
-      T[t, Ne + p]      = pre[p] * s12
-      T[Nt + t, p]      = pre[p] * s12
-      T[Nt + t, Ne + p] = pre[p] * s22
-    end
-
-  end
-
-  return T
-
-end
-
-"""
     exterior_geometry(Ω)
 
 Geometry of the domain for close evaluation: an `EllipseGeometry` for disks and ellipses, a `WinslowGeometry` for a
@@ -178,6 +127,20 @@ struct CloseEvalPair
   j::Int
   tidx::Vector{Int}           # linear indices into Ω.z of the near targets of body i
   T::Matrix{ComplexF64}       # exterior_map at those targets (body j frame)
+end
+
+# The plan from `pair(i, j)` over the pairs of distinct bodies with centers at most `reach` apart, in parallel over the
+# pairs. `pair` returns a `CloseEvalPair`, `nothing` (no near targets) or `:overlap`. Pairs are kept in the order
+# (i, j), i outer; an overlap throws for the first such pair in that order.
+function _close_eval_pairs(pair, xcm, reach)
+  cand = [(i, j) for i in eachindex(xcm) for j in eachindex(xcm) if i != j && abs(xcm[i] - xcm[j]) <= reach]
+  res = Vector{Union{CloseEvalPair, Nothing, Symbol}}(undef, length(cand))
+  Threads.@threads :dynamic for q in eachindex(cand)
+    res[q] = pair(cand[q]...)
+  end
+  k = findfirst(r -> r === :overlap, res)
+  k === nothing || throw(ArgumentError("bodies $(cand[k][1]) and $(cand[k][2]) overlap"))
+  return CloseEvalPair[r for r in res if r isa CloseEvalPair]
 end
 
 """
@@ -200,28 +163,6 @@ function close_eval_plan(xcm, θcm, Ω; close_radius=CLOSE_RADIUS)
   geom = exterior_geometry(Ω)
   geom === nothing && return nothing
   return close_eval_plan(geom, xcm, θcm, Ω; close_radius=close_radius)
-
-end
-
-function close_eval_plan(geom::EllipseGeometry, xcm, θcm, Ω; close_radius=CLOSE_RADIUS)
-
-  a, b = geom.a, geom.b
-  R = max(a, b)
-  δ = close_radius * 2π / (2Ω.Mₘ + 1) * R / min(a, b)
-  zb = vec(Ω.z)
-
-  plan = CloseEvalPair[]
-  for i in eachindex(xcm), j in eachindex(xcm)
-    (i == j || abs(xcm[i] - xcm[j]) > R * (2 + δ)) && continue
-    z = cis(-θcm[j]) .* (xcm[i] .+ cis(θcm[i]) .* zb .- xcm[j])
-    ξ = real.(z) ./ a .+ im .* imag.(z) ./ b
-    any(abs.(ξ) .<= 1) && throw(ArgumentError("bodies $i and $j overlap"))
-    tidx = findall(abs.(ξ) .< 1 + δ)
-    isempty(tidx) && continue
-    push!(plan, CloseEvalPair(i, j, tidx, exterior_map(geom, Ω, ξ[tidx])))
-  end
-
-  return plan
 
 end
 

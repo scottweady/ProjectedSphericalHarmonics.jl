@@ -5,6 +5,7 @@ rotate(ux, uy, θ) = (cos(θ) .* ux .- sin(θ) .* uy,
                      sin(θ) .* ux .+ cos(θ) .* uy)
 
 include("close_eval.jl")
+include("close_eval_ellipse.jl")
 include("close_eval_winslow.jl")
 include("ewald.jl")
 
