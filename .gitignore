@@ -14,3 +14,5 @@ examples/rotors.jl
 Manifest.toml
 !docs/src/assets/*.png
 !docs/src/assets/*.gif
+src/prototype/
+notes/
