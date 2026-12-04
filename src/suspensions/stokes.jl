@@ -302,7 +302,7 @@ Preconditioned by independent single-body mobility solves (block-diagonal).
 - `θcm`   : vector of N orientations (radians)
 - `uinf`  : background flow as a function z -> (ux, uy), or vector of N tuples
 - `uslip` : prescribed slip velocity (same form as uinf), or nothing for no-slip
-- `F`     : vector of N vectors [Fx, Fy, T] (forces and torques)
+- `F`     : vector of N vectors `[Fx, Fy, T]` (forces and torques)
 - `Ω`     : domain discretization (shared by all bodies)
 - `M`     : precomputed single-body mobility matrix (optional; must be computed with the same viscosities)
 - `close_eval`   : correct cross terms between nearby bodies (disks, ellipses and Winslow domains)
