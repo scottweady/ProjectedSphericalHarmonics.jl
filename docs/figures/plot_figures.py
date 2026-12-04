@@ -1,14 +1,15 @@
 # The figures of ProjectedSphericalHarmonics' documentation, from the CSV files of make_data.jl, in the light and
 # dark renderings of the site (docs/src/assets/<name>-light.png, -dark.png):
 #   for m in light dark; do FIGSTYLE_DOCS=$m ~/miniconda3/bin/python docs/figures/plot_figures.py; done
-# (from the package root, a few seconds). Signed fields are colored by DIV, magnitudes by FIELD, cases and methods
+# (from the package root, a few seconds). Name figures to draw only those (hero, convergence, suspension, examples;
+# the examples' data come from make_examples_data.jl). Signed fields are colored by DIV, magnitudes by FIELD, cases and methods
 # by the qualitative palette; exact values and reference slopes are dashed lines in the ink color.
 import csv, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import figstyle as fs
 import matplotlib.pyplot as plt
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, LogNorm, TwoSlopeNorm
 from matplotlib.ticker import NullFormatter, LogLocator
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -205,6 +206,201 @@ def suspension():
     fs.save(fig, "suspension")
 
 
-hero()
-convergence()
-suspension()
+# ---- examples (docs/src/examples.md) --------------------------------------------------------------------------------
+TH = np.linspace(0, 2 * np.pi, 400)
+
+
+def field(ax, name, nr, cmap, signed=False, rim=True, cbar=None):
+    """A polar-grid field of make_examples_data.jl (x, y, value), with the rim and an optional colorbar."""
+    X, Y, V = polar(read(name), nr, "x", "y", "value")
+    if signed:
+        v = np.abs(V).max()
+        norm = Normalize(-v, v)
+    else:
+        norm = Normalize(V.min(), V.max())
+    pc = ax.pcolormesh(X, Y, V, cmap=cmap, norm=norm, shading="gouraud", rasterized=True)
+    if rim:
+        ax.plot(X[:, -1], Y[:, -1], color=fs.INK, lw=0.8)
+    bare(ax)
+    if cbar is not None:
+        cb = ax.figure.colorbar(pc, ax=ax, shrink=0.75, pad=0.03, aspect=18)
+        cb.outline.set_edgecolor(fs.INK); cb.outline.set_linewidth(0.6)
+        cb.ax.tick_params(labelsize=7.5, width=0.6, length=2.5)
+        cb.set_label(cbar, fontsize=8.5)
+    return pc
+
+
+def examples_eigenfunctions():
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.6), gridspec_kw=dict(width_ratios=[1, 1.25]))
+    field(axs[0], "ex_eig_field.csv", 41, fs.DIV, signed=True, cbar=r"$\mathrm{Re}\, y_5^3$")
+    axs[0].set_xlabel(r"$y_5^3$ on the disk"); fs.panel(axs[0], "a")
+    d = read("ex_eig_error.csv")
+    ax = axs[1]
+    for k, (col, lab) in enumerate([("err_S", r"$\mathcal{S}[y/w]$"), ("err_Sinv", r"$\mathcal{S}^{-1}[y]$")]):
+        m = d[col] > 0
+        ax.plot(d["w"][m], d[col][m], "o", color=fs.QUAL[k], ms=1.6, mew=0, label=lab, alpha=0.8)
+    loglog(ax); ax.set_ylim(1e-19, 1e-7)
+    ax.set_xlabel(r"weight, $w = \sqrt{1 - r^2}$"); ax.set_ylabel("error at the nodes")
+    ax.legend(loc="upper right", markerscale=2.5); fs.panel(ax, "b")
+    fig.tight_layout(w_pad=1.5)
+    fs.save(fig, "examples-eigenfunctions")
+
+
+def examples_poisson():
+    fig, axs = plt.subplots(1, 3, figsize=(fs.WIDTH * 1.25, 2.6), gridspec_kw=dict(width_ratios=[1, 1, 1.15]))
+    field(axs[0], "ex_poisson_field1.csv", 41, fs.FIELD, cbar=r"$u$")
+    axs[0].set_xlabel(r"$\Delta u = -1$, $u = 0$ on the rim"); fs.panel(axs[0], "a")
+    field(axs[1], "ex_poisson_field2.csv", 41, fs.DIV, signed=True, cbar=r"$u$")
+    axs[1].set_xlabel(r"$u = e^x \sin y + \cos(2x + y)$"); fs.panel(axs[1], "b")
+    d = read("ex_poisson_conv.csv")
+    ax = axs[2]
+    for k, (case, lab) in enumerate([("f = -1", r"$u = (1 - r^2)/4$"), ("manufactured", r"$u = e^x \sin y + \cos(2x + y)$")]):
+        m = d["case"] == case
+        fs.line(ax, d["M"][m], d["error"][m], fs.QUAL[k], label=lab)
+    logy(ax); ax.set_xticks([4, 8, 16, 24, 32])
+    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel(r"max relative error, $u$")
+    ax.legend(loc="upper right", fontsize=7.5); fs.panel(ax, "c")
+    fig.tight_layout(w_pad=1.0)
+    fs.save(fig, "examples-poisson")
+
+
+def examples_stokes():
+    d = read("ex_stokes_profile.csv")
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.7))
+    groups = [(axs[0], ["translating, f_x", "rotating, f_y"], r"in plane, stress-free surface"),
+              (axs[1], ["broadside, f_z", "tilting, f_z"], r"out of plane, free space, $\mu = 1$")]
+    for ax, cases, title in groups:
+        for k, case in enumerate(cases):
+            m = d["case"] == case
+            o = np.argsort(d["s"][m])
+            s, f, ex = d["s"][m][o], d["f"][m][o], d["exact"][m][o]
+            c = fs.QUAL[k + 2 * (ax is axs[1])]
+            motion, comp = case.split(", ")
+            sel = np.abs(s) < 0.995
+            ax.plot(s[sel][::4], f[sel][::4], "o", color=c, ms=2.4, mew=0, label=f"{motion}, ${comp}$")
+            fs.ref(ax, s, ex, zorder=4, label="closed form" if k == len(cases) - 1 else None)
+        ax.set_xlim(-1, 1); ax.set_ylim(-25, 25)
+        ax.axhline(0, color=fs.GRAY, lw=0.5, zorder=0)
+        ax.set_xlabel(r"position along a diameter" + "\n(" + title + ")")
+        ax.legend(loc="upper center", ncol=1, fontsize=7.5)
+    axs[0].set_ylabel(r"force density, $f$")
+    fs.panel(axs[0], "a"); fs.panel(axs[1], "b")
+    fig.tight_layout(w_pad=1.5)
+    fs.save(fig, "examples-stokes")
+
+
+def examples_ellipse():
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.7), gridspec_kw=dict(width_ratios=[1.25, 1]))
+    ax = axs[0]
+    n = read("ex_ellipse_nodes.csv")
+    err = np.maximum(n["err"], 1e-17)
+    o = np.argsort(err)                                      # the largest errors on top
+    sc = ax.scatter(n["x"][o], n["y"][o], c=err[o], s=3.5, cmap=fs.FIELD, norm=LogNorm(1e-14, err.max()), lw=0,
+                    rasterized=True)
+    ax.plot(1.5 * np.cos(TH), np.sin(TH), color=fs.INK, lw=0.8)
+    bare(ax)
+    cb = fig.colorbar(sc, ax=ax, shrink=0.75, pad=0.03, aspect=18)
+    cb.outline.set_edgecolor(fs.INK); cb.outline.set_linewidth(0.6); cb.ax.tick_params(labelsize=7.5, width=0.6, length=2.5)
+    cb.set_label(r"relative error, $w_e\,\sigma$", fontsize=8.5)
+    ax.set_xlabel(r"the nodes of domain$(\gamma, 32)$, $a/b = 1.5$"); fs.panel(ax, "a")
+    ax = axs[1]
+    d = read("ex_ellipse_conv.csv")
+    for k, mp in enumerate(["ellipse", "domain"]):
+        c = fs.QUAL[k]
+        m = (d["map"] == mp) & (d["quantity"] == "density")
+        fs.line(ax, d["M"][m], d["error"][m], c, label=f"{mp}, density")
+        m = (d["map"] == mp) & (d["quantity"] == "drag")
+        ax.plot(d["M"][m], d["error"][m], "--o", color=c, mfc="none", mec=c, label=f"{mp}, drag")
+    logy(ax); ax.set_xticks([8, 16, 24, 32, 40])
+    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel("relative error")
+    lo, hi = ax.get_ylim(); ax.set_ylim(lo, hi * 1e3)
+    ax.legend(loc="upper left", fontsize=7.5, ncol=2, columnspacing=1.0, handlelength=1.6); fs.panel(ax, "b")
+    fig.tight_layout(w_pad=1.5)
+    fs.save(fig, "examples-ellipse")
+
+
+def examples_pinwheel():
+    fig, axs = plt.subplots(1, 3, figsize=(fs.WIDTH * 1.25, 2.6), gridspec_kw=dict(width_ratios=[1, 1.2, 1.1]))
+    ax = axs[0]
+    g = read("ex_pinwheel_grid.csv")
+    for kind in ("circle", "ray"):
+        for i in np.unique(g["id"][g["kind"] == kind]):
+            m = (g["kind"] == kind) & (g["id"] == i)
+            last = kind == "circle" and i == g["id"][g["kind"] == "circle"].max()
+            ax.plot(g["x"][m], g["y"][m], color=fs.INK if last else fs.GRAY, lw=0.9 if last else 0.4)
+    bare(ax); ax.set_xlabel(r"the Winslow map, $M = 24$"); fs.panel(ax, "a")
+    field(axs[1], "ex_pinwheel_field.csv", 41, fs.FIELD, cbar=r"$w\,\sigma$, $w = \sqrt{1 - |\zeta|^2}$")
+    axs[1].set_xlabel(r"charge density, $\mathcal{S}^{-1}[1]$"); fs.panel(axs[1], "b")
+    ax = axs[2]
+    d = read("ex_pinwheel_conv.csv")
+    m = (d["case"] == "refinement") & (d["difference"] > 0)
+    fs.line(ax, d["M"][m], d["difference"][m], fs.QUAL[0], label=r"difference from $M = 24$")
+    m = d["case"] == "second parametrization"
+    ax.plot(d["M"][m], d["difference"][m], "o", color=fs.QUAL[1], mfc="none", mec=fs.QUAL[1], ms=4.5, mew=1.0,
+            label="second parametrization,\n" + r"$M = 24$")
+    logy(ax); ax.set_xticks([8, 12, 16, 20, 24])
+    ax.set_xlabel(r"resolution, $M$"); ax.set_ylabel("relative difference, capacitance")
+    ax.legend(loc="upper right", fontsize=7.5); fs.panel(ax, "c")
+    fig.tight_layout(w_pad=1.0)
+    fs.save(fig, "examples-pinwheel")
+
+
+def examples_concentration():
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.7))
+    ax = axs[0]
+    d = read("ex_conc_profile.csv")
+    cases = [c for c in series(d, "case") if c != "β → ∞"]
+    for c, case in zip(fs.seq(len(cases))[::-1], cases):
+        m = d["case"] == case
+        ax.plot(d["r"][m], d["sigma"][m], color=c, label=case.replace("β", r"$\beta$"))
+    m = d["case"] == "β → ∞"
+    fs.ref(ax, d["r"][m], d["sigma"][m], label=r"$\mathcal{S}^{-1}[1] = 4/(\pi w)$")
+    ax.set_xlim(0, 1); ax.set_ylim(0, 4)
+    ax.set_xlabel(r"radius, $r$"); ax.set_ylabel(r"density, $\sigma$")
+    ax.legend(loc="upper left", fontsize=7.5); fs.panel(ax, "a")
+    ax = axs[1]
+    d = read("ex_conc_diff.csv")
+    fs.line(ax, d["beta"], 1 - d["charge"] / 8, fs.QUAL[0], label=r"total charge, $1 - Q/8$")
+    ax.plot(d["beta"], np.abs(d["center_difference"]), "--o", color=fs.QUAL[1], mfc="none", mec=fs.QUAL[1],
+            label=r"center, $|\sigma(0) - \sigma_0(0)|$")
+    for b, q, it in zip(d["beta"], np.maximum(1 - d["charge"] / 8, np.abs(d["center_difference"])), d["iterations"]):
+        ax.annotate(f"{int(it)}", xy=(b, q), xytext=(0, 5), textcoords="offset points", ha="center", fontsize=7,
+                    color=fs.GRAY)
+    loglog(ax)
+    lo, hi = ax.get_ylim(); ax.set_ylim(lo, hi * 2)
+    ax.set_xlabel(r"$\beta$ (GMRES iterations above)"); ax.set_ylabel(r"difference from $\beta \to \infty$")
+    ax.legend(loc="upper right", fontsize=7.5); fs.panel(ax, "b")
+    fig.tight_layout(w_pad=1.5)
+    fs.save(fig, "examples-concentration")
+
+
+def examples_droplet():
+    d = read("ex_droplet_rates.csv")
+    fig, axs = plt.subplots(1, 2, figsize=(fs.WIDTH, 2.6))
+    ax = axs[0]
+    ax.axhline(0, color=fs.GRAY, lw=0.5, zorder=0)
+    fs.line(ax, d["m"], d["computed"], fs.QUAL[0], label=r"computed, $M = 32$")
+    m = ~np.isnan(d["closed_form"])
+    ax.plot(d["m"][m], d["closed_form"][m], "o", color=fs.INK, mfc="none", mec=fs.INK, ms=5.5, mew=0.9,
+            label=r"closed form, $\sigma_b$")
+    ax.set_xticks(range(0, 9))
+    ax.set_xlabel(r"azimuthal mode, $m$"); ax.set_ylabel(r"growth rate, $\sigma_m$")
+    ax.legend(loc="lower right"); fs.panel(ax, "a")
+    ax = axs[1]
+    err = np.abs(d["computed"] - d["closed_form"])
+    fs.line(ax, d["m"][m], err[m], fs.QUAL[0], label=r"$|\sigma_m - \sigma_b|$")
+    fs.line(ax, d["m"][~m], np.abs(d["computed"][~m]), fs.QUAL[1], label=r"$|\sigma_m|$ (exact: 0)")
+    logy(ax, 1); ax.set_xticks(range(0, 9))
+    lo, hi = ax.get_ylim(); ax.set_ylim(lo / 3, hi * 3)
+    ax.set_xlabel(r"azimuthal mode, $m$"); ax.set_ylabel("error")
+    ax.legend(loc="upper left"); fs.panel(ax, "b")
+    fig.tight_layout(w_pad=1.5)
+    fs.save(fig, "examples-droplet")
+
+
+FIGURES = {"hero": [hero], "convergence": [convergence], "suspension": [suspension],
+           "examples": [examples_eigenfunctions, examples_poisson, examples_stokes, examples_ellipse,
+                        examples_pinwheel, examples_concentration, examples_droplet]}
+for name in sys.argv[1:] or FIGURES:
+    for draw in FIGURES[name]:
+        draw()

@@ -3,7 +3,8 @@
 The scripts in `examples/` check the package against exact solutions. They have their own environment: from the
 package root, run `julia --project=examples -e 'using Pkg; Pkg.instantiate()'` once, then
 `julia --project=examples examples/<name>.jl`. Below, each script's key lines are followed by its output, from a
-laptop. Each script takes 8–20 s, most of it compilation, except the pinwheel.
+laptop. Each script takes 8–20 s, most of it compilation, except the pinwheel. The figures are drawn from the
+same computations, with the resolution varied where they show convergence (`docs/figures/make_examples_data.jl`).
 
 ## Eigenfunctions of the single layer (`eigenfunctions.jl`)
 
@@ -27,6 +28,11 @@ Max error in 𝒮⁻¹ for (l,m) = (5,3): 4.2e-9
 ```
 
 The inverse's error comes from dividing by ``w`` near the rim, where ``w`` is small, which amplifies rounding.
+The figure shows ``y_5^3`` (a) and the error at each node against ``w`` (b): the error of `𝒮` is rounding everywhere,
+and the error of `𝒮⁻¹` grows toward the rim, from 1e-12 inside to 4e-9 at the outermost ring of nodes.
+
+![Two panels: the real part of the projected spherical harmonic of degree 5 and order 3 on the disk; the error at the nodes against the weight w, near 1e-16 for the single layer and growing from 1e-12 to 4e-9 toward the rim for its inverse](assets/examples-eigenfunctions-light.png)
+![Two panels: the real part of the projected spherical harmonic of degree 5 and order 3 on the disk; the error at the nodes against the weight w, near 1e-16 for the single layer and growing from 1e-12 to 4e-9 toward the rim for its inverse](assets/examples-eigenfunctions-dark.png)
 
 ## The Poisson problem (`poisson.jl`)
 
@@ -41,6 +47,14 @@ err = maximum(abs.(u .- 0.25 * (1 .- abs2.(D.ζ))))
 ```
 Max error in Δ⁻¹ for f = -1, g = 0: 6.0e-15
 ```
+
+The solution is a polynomial, which the expansion represents exactly at any resolution, so the error is rounding at
+every ``M`` (a, c). The figure also solves a problem whose solution is not a polynomial, ``u = e^x \sin y +
+\cos(2x + y)``, with ``f = -5\cos(2x + y)`` and ``g = u`` on the rim (b). Its error falls geometrically and reaches
+rounding at ``M = 16`` (c).
+
+![Three panels: the solution (1 - r^2)/4 on the disk; the solution e^x sin y + cos(2x + y) on the disk; the maximum relative error against M, at rounding for the first at every M, and falling geometrically from 1e-2 at M = 4 to 1e-14 at M = 16 for the second](assets/examples-poisson-light.png)
+![Three panels: the solution (1 - r^2)/4 on the disk; the solution e^x sin y + cos(2x + y) on the disk; the maximum relative error against M, at rounding for the first at every M, and falling geometrically from 1e-2 at M = 4 to 1e-14 at M = 16 for the second](assets/examples-poisson-dark.png)
 
 ## Drag and torque on a disk (`stokes.jl`)
 
@@ -76,6 +90,14 @@ force on a disk moving broadside: 16.000000000010445
 torque on a tilting disk: 10.666666666676285
 ```
 
+The force densities are ``8/(3\pi w)`` (translating), ``(4/\pi)(-y, x)/w`` (rotating), ``8/(\pi w)`` (broadside) and
+``(16/\pi)\, y/w`` (tilting), single modes of the expansion. The computed densities match them at every node, to
+1e-10 at the outermost nodes where ``1/w`` is largest. Since each density is a single mode, the error is rounding
+at every ``M``, and there is no convergence to show.
+
+![Two panels of force density along a diameter of the disk, computed at the nodes and the closed forms as dashed lines: in plane, the translating and rotating disks; out of plane, the broadside and tilting disks. All blow up like 1/w at the rim](assets/examples-stokes-light.png)
+![Two panels of force density along a diameter of the disk, computed at the nodes and the closed forms as dashed lines: in plane, the translating and rotating disks; out of plane, the broadside and tilting disks. All blow up like 1/w at the rim](assets/examples-stokes-dark.png)
+
 ## An ellipse, two ways (`ellipse.jl`)
 
 Two quantities for an ellipse with ``a = 1.5``, ``b = 1``, at ``M = 32``: the charge density at unit potential,
@@ -107,8 +129,13 @@ Error in single layer potential: 7.3e-9
 Error in drag force on an ellipse: 9.9e-14
 ```
 
-The affine map is exact, so `ellipse` is limited only by the expansion. Sampled as ``a\cos t + i b \sin t``, the
-ellipse's Winslow map is the same affine map, so `domain` gives the same drag, and a charge density that agrees to about 1e-8.
+The affine map is exact, and ``w_e\,\sigma`` is constant, a single mode of the expansion. So `ellipse` has no
+truncation error at any ``M``: its errors are rounding, which grows with ``M`` (b). Sampled as ``a\cos t + i b \sin
+t``, the ellipse's Winslow map is the same affine map, so `domain` gives the same drag, and a charge density that
+agrees to about 1e-8. Its error is largest at the outermost ring of nodes (a) and also grows with ``M``.
+
+![Two panels: the nodes of the Winslow-map discretization of the ellipse at M = 32, colored by the relative error of the charge density, 1e-14 inside and 1e-8 at the outermost ring; the relative errors of the charge density and the drag against M for both discretizations, growing from rounding at M = 4](assets/examples-ellipse-light.png)
+![Two panels: the nodes of the Winslow-map discretization of the ellipse at M = 32, colored by the relative error of the charge density, 1e-14 inside and 1e-8 at the outermost ring; the relative errors of the charge density and the drag against M for both discretizations, growing from rounding at M = 4](assets/examples-ellipse-dark.png)
 
 ## A pinwheel (`pinwheel.jl`)
 
@@ -135,6 +162,12 @@ M = 24, second parametrization: 8.7611092631, difference: 3.5e-07
 
 The refinement changes the capacitance by 9e-8 from ``M = 20`` to ``M = 24``. The second parametrization differs by
 3.5e-7, so the capacitance is 8.76111, with an error of a few units in the seventh digit. This script takes about 40 s.
+The figure shows the grid of the Winslow map (a): the images of circles and rays of the disk. It shows the charge
+density, times the weight ``w`` of the reference disk, which removes its edge singularity (b). It also shows the
+capacitance against ``M`` (c).
+
+![Three panels: the five-armed pinwheel with the image of a polar grid under the Winslow map; the charge density times w, largest at the center and smallest at the tips of the arms; the relative difference of the capacitance from M = 24, falling from 2e-4 at M = 8 to 9e-8 at M = 20, with the second parametrization at 3.5e-7](assets/examples-pinwheel-light.png)
+![Three panels: the five-armed pinwheel with the image of a polar grid under the Winslow map; the charge density times w, largest at the center and smallest at the tips of the arms; the relative difference of the capacitance from M = 24, falling from 2e-4 at M = 8 to 9e-8 at M = 20, with the second parametrization at 3.5e-7](assets/examples-pinwheel-dark.png)
 
 ## A second-kind equation by GMRES (`concentration.jl`)
 
@@ -163,8 +196,15 @@ end
 β = 100,  |σ(0) - σ₀(0)| = 0.0218  (17 iterations)
 ```
 
-The difference falls roughly like ``1/\beta``, while the iteration count grows with ``\beta``, as the operator
-approaches the first-kind ``\mathcal{S}``.
+The iteration count grows with ``\beta``, as the operator approaches the first-kind ``\mathcal{S}``. The density
+tends to ``\sigma_0`` inside the disk, but stays finite at the rim, where ``\sigma_0`` blows up like ``1/w`` (a). The
+difference at the center is not monotone in ``\beta``: ``\sigma(0)`` passes ``\sigma_0(0)`` near ``\beta = 3`` (the
+script's output is near the center, at the innermost node, ``r = 0.013``). The total charge ``Q = \int \sigma``
+approaches its limit ``8`` monotonically, with ``1 - Q/8`` falling like ``\beta^{-0.8}`` between ``\beta = 10`` and
+``100`` (b).
+
+![Two panels: the density along a radius for beta = 0.1, 1, 10 and 100, approaching 4/(pi w) inside the disk; against beta, the relative deficit of the total charge, falling monotonically, and the difference at the center, which dips near beta = 3, with GMRES iteration counts from 3 to 17](assets/examples-concentration-light.png)
+![Two panels: the density along a radius for beta = 0.1, 1, 10 and 100, approaching 4/(pi w) inside the disk; against beta, the relative deficit of the total charge, falling monotonically, and the difference at the center, which dips near beta = 3, with GMRES iteration counts from 3 to 17](assets/examples-concentration-dark.png)
 
 ## Stability of a growing droplet (`microbial_droplet.jl`)
 
@@ -207,3 +247,9 @@ The script prints ``\sigma_m`` for ``m = 0, \dots, 8``. For ``m \ge 2`` these ag
 …
 (m, σₘ) = (8, 0.015975572486573913)
 ```
+
+The figure compares the rates with the closed form (a) and shows the differences, 2–5e-6 for ``m \ge 2`` and the
+rates for ``m = 0, 1`` (b).
+
+![Two panels: the growth rate against the azimuthal mode m from 0 to 8, computed and closed form, negative at m = 2 and increasing after; the difference from the closed form, 2e-6 to 5e-6 for m at least 2, and the rates for m = 0 and 1, about 1e-6](assets/examples-droplet-light.png)
+![Two panels: the growth rate against the azimuthal mode m from 0 to 8, computed and closed form, negative at m = 2 and increasing after; the difference from the closed form, 2e-6 to 5e-6 for m at least 2, and the rates for m = 0 and 1, about 1e-6](assets/examples-droplet-dark.png)
