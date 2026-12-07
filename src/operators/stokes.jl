@@ -57,7 +57,7 @@ function 𝒮_st(i::Int, j::Int, f::AbstractMatrix{ComplexF64}, Ω; μ_bottom=1.
 end
 
 """
-    𝒮_st⁻¹(u, Ω; μ_bottom=1.0, μ_top=0.0)
+    𝒮_st⁻¹(u, Ω; μ_bottom=1.0, μ_top=0.0, method=:lu, reltol=1e-13)
 
 Inverse of the single layer operator for in-plane Stokes flow (see `𝒮_st(f, Ω)`)
 
@@ -66,11 +66,15 @@ Inverse of the single layer operator for in-plane Stokes flow (see `𝒮_st(f, �
 - `Ω` : domain discretization
 - `μ_bottom`, `μ_top` : viscosities below and above the plane (default: 1.0, 0.0, a half-space
         under a stress-free surface; set both equal for free space)
+- `method` : `:lu` (default) factors the operator on the first call and keeps the factorization (on a
+        `Domain`); `:gmres` solves by GMRES preconditioned by the disk's operator (see `solve`), in a
+        number of iterations that does not grow with the resolution: cheaper for one or a few solves
+- `reltol` : relative residual of GMRES
 
 # Returns
 - array of force values, given as a tuple (fx, fy)
 """
-function 𝒮_st⁻¹(u::Tuple, Ω; μ_bottom=1.0, μ_top=0.0)
+function 𝒮_st⁻¹(u::Tuple, Ω; μ_bottom=1.0, μ_top=0.0, method=:lu, reltol=1e-13)
 
   μ = μ_bottom + μ_top
 
@@ -79,7 +83,8 @@ function 𝒮_st⁻¹(u::Tuple, Ω; μ_bottom=1.0, μ_top=0.0)
   end
 
   û = psh(u, Ω, parity=:even)
-  f̂ = solve(Ω.K̂_G, û, Ω, parity=:even) .* μ
+  Pr = method === :gmres ? _disk_preconditioner(Ω, :stokes) : nothing
+  f̂ = solve(Ω.K̂_G, û, Ω, parity=:even, method=method, preconditioner=Pr, reltol=reltol) .* μ
   return ipsh(f̂, Ω, parity=:even) ./ Ω.w
   
 end

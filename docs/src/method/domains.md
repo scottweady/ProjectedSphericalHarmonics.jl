@@ -119,10 +119,15 @@ high-curvature parts (tips, lobes) only a small share of the parameter, so the c
 smooth factors, transformed by an FFT and projected radially, and the rows of the result are then transformed the same
 way; the grid operators are not formed. The sum over ``k`` stops, for each pair, where ``|\mu|^{|k|}`` falls below
 rounding, and the coefficients of the angular expansion come from a three-term recurrence in ``k`` (run backwards, by
-Miller's algorithm). This takes at most ``O(N^2 M)`` time per disk operator, and the memory of the coefficient matrices.
-The bean of the tests and the pinwheel above build in 0.15 s at ``M = 16`` and in about 2 s at ``M = 40`` (laptop, 8
-threads). The grid operators `Ω.K_S` and `Ω.K_G` are formed when accessed, as dense ``N \times N`` matrices. A mapped
-domain keeps the LU factorization of each of its operators, made by the first solve with it, so later solves are
-triangular solves. A domain whose shape changes must be built again, with its factorizations; a moving rigid body need
+Miller's algorithm). The targets on one radial line are taken together, so that the recurrence and the sum over ``k``
+are vectorized over the radius, and the columns are transformed and projected in batches. This takes at most
+``O(N^2 M)`` time per disk operator, and the memory of the coefficient matrices. The bean of the tests and the pinwheel
+above build in 0.15 s at ``M = 16`` and in about 1.4 s at ``M = 40`` (laptop, 8 threads); the first domain at a given
+``M`` also makes the tables of the disk operators, about 1 s more at ``M = 40``. The grid operators `Ω.K_S` and `Ω.K_G`
+are formed when accessed, as dense ``N \times N`` matrices. A mapped domain keeps the LU factorization of each of its
+operators, made by the first solve with it, so later solves are triangular solves. For one or a few solves, `𝒮⁻¹` and
+`𝒮_st⁻¹` with `method=:gmres` solve by GMRES preconditioned by the disk's operator instead, without a factorization: the
+number of iterations does not grow with ``M`` (25 for `K̂_S` and 29 for `K̂_G` on a three-lobed star at ``M = 32``–64),
+and at ``M = 64`` one Stokes solve takes 0.26 s against 2.7 s for the factorization. A domain whose shape changes must be built again, with its factorizations; a moving rigid body need
 not, as its operators are those of its own frame. [Close evaluation](@ref method-suspensions) between bodies
 continues the Winslow map off the body.

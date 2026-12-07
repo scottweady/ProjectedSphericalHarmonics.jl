@@ -245,9 +245,13 @@ in coefficient space; on a `Domain` it is a sparse (`ellipse`) or dense (`domain
 
 """
     𝒮⁻¹(f, Ω)
+    𝒮⁻¹(f, Ω::Domain; method=:lu, reltol=1e-13)
 
 Inverse of `𝒮`: the density ``u`` with ``\\mathcal{S}[u] = f`` on `Ω`, for smooth `f`. The result
 has the ``1/w`` edge singularity: on the unit disk `𝒮⁻¹(1, D)` is ``4/(π w)``. `f` may be a number.
+On a `Domain` the operator is factored on the first call and the factorization kept (`method=:lu`), or
+the system is solved by GMRES preconditioned by the disk's operator (`method=:gmres`, see `solve`), in
+a number of iterations that does not grow with the resolution: cheaper for one or a few solves.
 """
 𝒮⁻¹
 
@@ -285,12 +289,13 @@ function 𝒮(u, Ω::Domain)
   return ipsh(Ŝu, Ω, parity=:even)
 end
 
-function 𝒮⁻¹(f, Ω::Domain)
+function 𝒮⁻¹(f, Ω::Domain; method=:lu, reltol=1e-13)
   if isa(f, Number)
     f = fill(f, size(Ω.z))
   end
   f̂ = psh(f, Ω, parity=:even)
-  û = solve(Ω.K̂_S, f̂, Ω, parity=:even)
+  Pr = method === :gmres ? _disk_preconditioner(Ω, :laplace) : nothing
+  û = solve(Ω.K̂_S, f̂, Ω, parity=:even, method=method, preconditioner=Pr, reltol=reltol)
   return ipsh(û, Ω, parity=:even) ./ Ω.w
 end
 

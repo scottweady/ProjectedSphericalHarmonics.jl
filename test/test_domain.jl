@@ -191,4 +191,15 @@ let t = 2π .* (0 : 255) ./ 256
   ref = (8.7611126079, 5.8769088666, 7.9022226086)
   check("  Winslow pinwheel, M = 24 vs M = 32: ",
         maximum(abs.((cap(Ω), drag(Ω), torque(Ω)) .- ref) ./ ref), 1e-5)
+
+  # GMRES preconditioned by the disk's operator, against the LU factorization
+  Ω = domain(pinwheel.(t), 16)
+  f = exp.(real.(Ω.z)) .+ 0im
+  u = (real.(Ω.z) .+ 0im, 1 .+ 0 .* Ω.z)
+  σg, σl = 𝒮⁻¹(f, Ω; method=:gmres), 𝒮⁻¹(f, Ω)
+  check("  𝒮⁻¹ by GMRES vs LU (pinwheel): ", maximum(abs.(σg .- σl)) / maximum(abs.(σl)), 1e-10)
+  Fg, Fl = 𝒮_st⁻¹(u, Ω; method=:gmres), 𝒮_st⁻¹(u, Ω)
+  check("  𝒮_st⁻¹ by GMRES vs LU (pinwheel): ",
+        maximum(maximum(abs.(Fg[k] .- Fl[k])) for k = 1 : 2) / maximum(abs.(Fl[1])), 1e-10)
+  @test_throws ArgumentError 𝒮⁻¹(f, Ω; method=:cholesky)
 end

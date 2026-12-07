@@ -293,24 +293,31 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
   # Rows, stored transposed: Tᵀ[q, p] = (P K)[idx[p], q]
   TS, T11, T12, T22 = (Matrix{ComplexF64}(undef, N, length(even)) for _ = 1 : 4)
   TN = Matrix{ComplexF64}(undef, N, hyper ? length(odd) : 0)
+  bₑ = _order_blocks(Rₑ, nmₑ, true)
+  bₒ = _order_blocks(Rₒ, nmₒ, true)
 
-  plan = plan_fft!(zeros(ComplexF64, Nr, Nθ), 2; flags=FFTW.ESTIMATE | FFTW.UNALIGNED)
+  # The columns are taken in batches of nb: generated, transformed by one FFT, and projected by one matrix product
+  # per order
+  nb = _BATCH
+  plan = plan_fft!(zeros(ComplexF64, Nr, Nθ, nb), 2; flags=FFTW.ESTIMATE | FFTW.UNALIGNED)
   chunks = collect(Iterators.partition(1 : N, cld(N, 4Threads.nthreads())))
   Threads.@threads for cs in chunks
     ws = _workspace(G)
-    bS, bN, b11, b12, b22 = (zeros(ComplexF64, Nr, Nθ) for _ = 1 : 5)
-    for q in cs
-      _kernel_column!(bS, bN, b11, b12, b22, G, q, ws)
-      for b in (bS, b11, b12, b22)
-        plan * b
+    US, U11, U12, U22 = (zeros(ComplexF64, Nr, Nθ, nb) for _ = 1 : 4)
+    UN = zeros(ComplexF64, Nr, Nθ, hyper ? nb : 1)
+    bN = zeros(ComplexF64, Nr, Nθ)
+    for qs in Iterators.partition(cs, nb)
+      for (b, q) in enumerate(qs)
+        _kernel_column!(view(US, :, :, b), hyper ? view(UN, :, :, b) : bN, view(U11, :, :, b), view(U12, :, :, b),
+                        view(U22, :, :, b), G, q, ws)
       end
-      _project!(TS, q, bS, Rₑ, nmₑ, true, true)
-      _project!(T11, q, b11, Rₑ, nmₑ, true, true)
-      _project!(T12, q, b12, Rₑ, nmₑ, true, true)
-      _project!(T22, q, b22, Rₑ, nmₑ, true, true)
+      for (U, T) in ((US, TS), (U11, T11), (U12, T12), (U22, T22))
+        plan * U
+        _project_batch!(T, qs, U, bₑ, true)
+      end
       if hyper
-        plan * bN
-        _project!(TN, q, bN, Rₒ, nmₒ, true, true)
+        plan * UN
+        _project_batch!(TN, qs, UN, bₒ, true)
       end
     end
   end
@@ -354,7 +361,8 @@ struct MappedKernels{T} <: _DomainKernels
   J::Vector{Float64}
   ks::Vector{Int}                       # the k with a nonempty disk operator, |k| ≤ K
   phases::Matrix{ComplexF64}            # phases[k + K + 1, j] = e^{2ikθⱼ}
-  C::Array{ComplexF64, 4}               # C[k + K + 1, i, i′, Δ], the tables of the k (zero for an empty one), k fastest
+  Cr::Array{Float64, 4}                 # real and imaginary parts of C[i, k + K + 1, i′, Δ], the tables of the k (zero
+  Ci::Array{Float64, 4}                 # for an empty one), with the target radius i fastest
   K::Int
   smax::Float64                         # the H are interpolated on s ∈ [0, smax]
   cheb::Matrix{Float64}                 # Chebyshev coefficients: cheb[h, d + 1] of degree d for H number h
@@ -372,25 +380,33 @@ function _harmonic_tables(D, Y, dw, even)
     get!(_HARMONIC_TABLES, (D.Mℓ, D.Mₘ)) do
       Mₘ = D.Mₘ
       Nf = nextpow(2, 4Mₘ + 4)
-      ks, phases, C = Int[], Vector{ComplexF64}[], Array{ComplexF64, 3}[]
-      for k = -Mₘ : Mₘ
+      kall = collect(-Mₘ : Mₘ)
+      found = Vector{Any}(nothing, length(kall))
+      Threads.@threads for t in eachindex(kall)
+        k = kall[t]
         ĝ = zeros(ComplexF64, Nf)
         ĝ[mod(2k, Nf) + 1] = 1
         terms = _circulants(laplace3d_angular_matrix(ĝ, D.Lspan, D.Mspan, even), even, Y, dw)
         isempty(terms) && continue
         length(terms) == 1 || error("expected the operator of e^{2ikϕ}/r to shift the order by 2k (k = $k)")
-        push!(ks, k); push!(phases, terms[1][1]); push!(C, terms[1][2])
+        found[t] = terms[1]
       end
-      # Stacked with k fastest, for the sums over k in `_kernel_column!`
+      sel = findall(!isnothing, found)
+      ks = kall[sel]
+      phases = [found[t][1] for t in sel]
+      C = [found[t][2] for t in sel]
+      # Stacked as C[i, k, i′, Δ], split into real and imaginary parts, for the sums over k in `_kernel_column!`
+      # (vectorized over the target radius i)
       K = maximum(abs, ks)
       Nr, Nθ = size(Y, 1), size(Y, 3)
       Ph = zeros(ComplexF64, 2K + 1, Nθ)
-      Cs = zeros(ComplexF64, 2K + 1, Nr, Nr, Nθ)
+      Cr, Ci = zeros(Nr, 2K + 1, Nr, Nθ), zeros(Nr, 2K + 1, Nr, Nθ)
       for (t, k) in enumerate(ks)
         Ph[k + K + 1, :] .= phases[t]
-        Cs[k + K + 1, :, :, :] .= C[t]
+        Cr[:, k + K + 1, :, :] .= real.(C[t])
+        Ci[:, k + K + 1, :, :] .= imag.(C[t])
       end
-      (ks, Ph, Cs)
+      (ks, Ph, Cr, Ci)
     end
   end
 end
@@ -451,14 +467,33 @@ function MappedKernels(D, map, J, Y, dw, even; name="map")
                                   "use a less deformed curve or another map"))
   smax = max(smax * (1 + 1e-12), 1e-8)
 
-  ks, phases, C = _harmonic_tables(D, Y, dw, even)
+  ks, phases, Cr, Ci = _harmonic_tables(D, Y, dw, even)
   K = maximum(abs, ks)
-  return MappedKernels(Nr, Nθ, ζ, map, J, ks, phases, C, K, smax, _harmonic_chebyshev(K, smax))
+  return MappedKernels(Nr, Nθ, ζ, map, J, ks, phases, Cr, Ci, K, smax, _harmonic_chebyshev(K, smax))
 
 end
 
 _workspace(G::MappedKernels) = (zeros(_nH(G.K)), zeros(3(G.K + _NPOW + 10)), zeros(_nH(G.K)), zeros(ComplexF64, G.K + 2),
-                                _map_workspace(G.map))
+                                _map_workspace(G.map), _LineWork(G.Nr, G.K))
+
+# Buffers of `_kernel_column!` for one radial line of targets: the pairs' P, |μ|², μ, the three recurrences (x, y, z
+# for H⁰, H⁺, H⁻; two values each), the H (W⁰[i, n + 1] = H⁰ₙ, W⁺[i, n + 1] = H⁺ₙ, W⁻[i, n + 1] = H⁻ₙ), the powers
+# μⁿ (real and imaginary parts, Πr[i, n + 1]) and the sums s₀, s₊, s₋
+struct _LineWork
+  P::Vector{ComplexF64}
+  s::Vector{Float64}
+  μr::Vector{Float64}
+  μi::Vector{Float64}
+  rec::Matrix{Float64}
+  W⁰::Matrix{Float64}
+  W⁺::Matrix{Float64}
+  W⁻::Matrix{Float64}
+  Πr::Matrix{Float64}
+  Πi::Matrix{Float64}
+  sums::Matrix{Float64}
+end
+_LineWork(Nr, K) = _LineWork(zeros(ComplexF64, Nr), zeros(Nr), zeros(Nr), zeros(Nr), zeros(Nr, 6),
+                             (zeros(Nr, K + 3) for _ = 1 : 5)..., zeros(Nr, 6))
 _has_hypersingular(::MappedKernels) = false
 
 # The harmonic map, by the Wirtinger divided differences of its coefficients
@@ -580,67 +615,250 @@ const _RECIP = [1 / (p - n + 1) for n = 1 : _NREC, p in (-0.5, -1.5, 0.5)]
 end
 
 # Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written). The sums
-# over k stop at |k| ≤ Kₚ + 1 with |μ|^Kₚ below rounding, and only the H they use are evaluated
+# over k stop at |k| ≤ Kₚ + 1 with |μ|^Kₚ below rounding, and only the H they use are evaluated. The targets of one
+# angle θⱼ (a radial line) are taken together, with the Kₚ and κ of the largest |μ| on the line, so that the
+# recurrences and the sums run over the radius (vectorized). The recurrence loses digits as |μ| → 1 (2e-14 at
+# |μ| = 0.8, κ = 200; 4e-12 at 0.9), so a line with κ > _KAPPA_LINE is summed pair by pair, with the H of the pairs
+# with κ > 2_NPOW from their Chebyshev series
+const _KAPPA_LINE = 200
 function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws)
-  H, b₁, b₂, μⁿ, mws = ws
+  lw, mws = ws[6], ws[5]
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
-  Ph, C = G.phases, G.C
   η = G.ζ[q]
   i′, j′ = mod1(q, Nr), cld(q, Nr)
   J = G.J[q]
-  @inbounds for j = 1 : Nθ
+  for j = 1 : Nθ
     Δ = mod(j - j′, Nθ) + 1
-    for i = 1 : Nr
+    smax = 0.0
+    @inbounds for i = 1 : Nr
       p = i + (j - 1) * Nr
       P, Q = _divdiff(G.map, p, q, G.ζ[p], η, mws)
+      μ = Q * conj(P) / abs2(P)
+      lw.P[i] = P
+      lw.s[i] = abs2(μ)
+      lw.μr[i], lw.μi[i] = reim(μ)
+      smax = max(smax, abs2(μ))
+    end
+    # The orders Kₚ beyond which |μ|^Kₚ is below 1e-17 (the terms kept) and κ for 1e-19 (the recurrence)
+    if smax < 1e-300
+      Kₚ, κ = 0, 0
+    else
+      L = log(smax)
+      Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
+    end
+    if κ <= _KAPPA_LINE
+      _kernel_line!(kS, g11, g12, g22, G, lw, j, i′, Δ, J, Kₚ, κ)
+    else
+      _kernel_line_pairs!(kS, g11, g12, g22, G, ws, j, i′, Δ, J)
+    end
+  end
+end
+
+# Σₘ cheb[h, m + 1] Tₘ(x) by Clenshaw's recurrence
+@inline function _chebval(cheb, h, d, x)
+  b₁ = b₂ = 0.0
+  @inbounds for m = d : -1 : 2
+    b₁, b₂ = cheb[h, m] + 2x * b₁ - b₂, b₁
+  end
+  return @inbounds cheb[h, 1] + x * b₁ - b₂
+end
+
+# The kernels on line j by the recurrence and sums vectorized over the radius
+function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, lw::_LineWork, j, i′, Δ, J, Kₚ, κ)
+  Nr, K = G.Nr, G.K
+  s, μr, μi = lw.s, lw.μr, lw.μi
+  W⁰, W⁺, W⁻, Πr, Πi = lw.W⁰, lw.W⁺, lw.W⁻, lw.Πr, lw.Πi
+  rec, sums = lw.rec, lw.sums
+
+  # The H of the orders up to n (H⁰, H⁺) and nmax (H⁻), by the three recurrences of `_recur_H!`, run from N
+  n = min(K, Kₚ + 2)
+  nmax = min(K + 1, Kₚ + 3)
+  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  R = _RECIP
+  @inbounds begin
+    for c = 1 : 6, i = 1 : Nr
+      rec[i, c] = isodd(c) ? 1.0 : 0.0          # (x₁, x₂), (y₁, y₂), (z₁, z₂)
+    end
+    for m = N : -1 : 1
+      r₀, r₊, r₋ = R[m, 1], R[m, 2], R[m, 3]
+      @simd ivdep for i = 1 : Nr
+        sᵢ = s[i]
+        a = m * (1 + sᵢ)
+        x = (a * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
+        y = ((a + 2sᵢ) * rec[i, 3] + (sᵢ * (m + 1.5)) * rec[i, 4]) * r₊
+        z = ((a - 2sᵢ) * rec[i, 5] + (sᵢ * (m - 0.5)) * rec[i, 6]) * r₋
+        rec[i, 2] = rec[i, 1]; rec[i, 1] = x
+        rec[i, 4] = rec[i, 3]; rec[i, 3] = y
+        rec[i, 6] = rec[i, 5]; rec[i, 5] = z
+      end
+      if m - 1 <= nmax
+        @simd ivdep for i = 1 : Nr
+          W⁰[i, m] = rec[i, 1]; W⁺[i, m] = rec[i, 3]; W⁻[i, m] = rec[i, 5]
+        end
+      end
+    end
+    # Normalized by H₀ (H⁰₀, and H⁺₀ = H⁻₀) from its power series, or, where that converges too slowly (|μ|^κ is
+    # below rounding only for κ > 2_NPOW), from its Chebyshev series
+    if κ <= 2_NPOW
+      Jₛ = min(_NPOW, cld(κ, 2) + 1)
+      A, B = _H0COEF
+      @simd ivdep for i = 1 : Nr
+        h0 = h1 = 0.0
+        for t = Jₛ : -1 : 0
+          h0 = muladd(h0, s[i], A[t + 1])
+          h1 = muladd(h1, s[i], B[t + 1])
+        end
+        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+      end
+    else
+      cheb, d = G.cheb, size(G.cheb, 2)
+      for i = 1 : Nr
+        x = 2s[i] / G.smax - 1
+        h0 = _chebval(cheb, 1, d, x)
+        h1 = _chebval(cheb, K + 2, d, x)
+        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+      end
+    end
+    for t = 1 : n + 1
+      @simd ivdep for i = 1 : Nr
+        W⁰[i, t] *= rec[i, 1]
+      end
+    end
+    for t = 1 : n
+      @simd ivdep for i = 1 : Nr
+        W⁺[i, t] *= rec[i, 3]
+      end
+    end
+    for t = 2 : nmax + 1
+      @simd ivdep for i = 1 : Nr
+        W⁻[i, t] *= rec[i, 5]
+      end
+    end
+
+    # The powers μⁿ, n ≤ kk + 1
+    kk = min(K, Kₚ + 1)
+    @simd ivdep for i = 1 : Nr
+      Πr[i, 1], Πi[i, 1] = 1.0, 0.0
+    end
+    for t = 2 : kk + 2
+      @simd ivdep for i = 1 : Nr
+        Πr[i, t] = Πr[i, t - 1] * μr[i] - Πi[i, t - 1] * μi[i]
+        Πi[i, t] = Πr[i, t - 1] * μi[i] + Πi[i, t - 1] * μr[i]
+      end
+    end
+
+    # k = 0: s₀ = H⁰₀ a, s₊ = μ H⁻₁ a, s₋ = μ̄ H⁻₁ a, with a = e^{0} C₀
+    Cr, Ci = G.Cr, G.Ci
+    pr, pi = reim(G.phases[K + 1, j])
+    @simd ivdep for i = 1 : Nr
+      cr, ci = Cr[i, K + 1, i′, Δ], Ci[i, K + 1, i′, Δ]
+      ar, ai = pr * cr - pi * ci, pr * ci + pi * cr
+      h = W⁻[i, 2]
+      br, bi = h * μr[i], h * μi[i]
+      sums[i, 1] = W⁰[i, 1] * ar
+      sums[i, 2] = W⁰[i, 1] * ai
+      sums[i, 3] = br * ar - bi * ai
+      sums[i, 4] = br * ai + bi * ar
+      sums[i, 5] = br * ar + bi * ai
+      sums[i, 6] = br * ai - bi * ar
+    end
+    # The pairs ±k: with α = μᵏ H⁰ₖ, β = μᵏ⁺¹ H⁻ₖ₊₁, γ = μᵏ⁻¹ H⁺ₖ₋₁ and a∓ = e^{∓2ikθ} C∓ₖ,
+    #   s₀ += α a₋ + ᾱ a₊,  s₊ += β a₋ + γ̄ a₊,  s₋ += γ a₋ + β̄ a₊
+    for k = 1 : kk
+      mr, mi = reim(G.phases[K + 1 - k, j])
+      qr, qi = reim(G.phases[K + 1 + k, j])
+      @simd ivdep for i = 1 : Nr
+        c₋r, c₋i = Cr[i, K + 1 - k, i′, Δ], Ci[i, K + 1 - k, i′, Δ]
+        c₊r, c₊i = Cr[i, K + 1 + k, i′, Δ], Ci[i, K + 1 + k, i′, Δ]
+        a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
+        a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
+        h⁰, h⁻, h⁺ = W⁰[i, k + 1], W⁻[i, k + 2], W⁺[i, k]
+        αr, αi = h⁰ * Πr[i, k + 1], h⁰ * Πi[i, k + 1]
+        βr, βi = h⁻ * Πr[i, k + 2], h⁻ * Πi[i, k + 2]
+        γr, γi = h⁺ * Πr[i, k], h⁺ * Πi[i, k]
+        # α a₋ + ᾱ a₊
+        sums[i, 1] += (αr * a₋r - αi * a₋i) + (αr * a₊r + αi * a₊i)
+        sums[i, 2] += (αr * a₋i + αi * a₋r) + (αr * a₊i - αi * a₊r)
+        # β a₋ + γ̄ a₊
+        sums[i, 3] += (βr * a₋r - βi * a₋i) + (γr * a₊r + γi * a₊i)
+        sums[i, 4] += (βr * a₋i + βi * a₋r) + (γr * a₊i - γi * a₊r)
+        # γ a₋ + β̄ a₊
+        sums[i, 5] += (γr * a₋r - γi * a₋i) + (βr * a₊r + βi * a₊i)
+        sums[i, 6] += (γr * a₋i + γi * a₋r) + (βr * a₊i - βi * a₊r)
+      end
+    end
+
+    for i = 1 : Nr
+      p = i + (j - 1) * Nr
+      P = lw.P[i]
       P² = abs2(P)
-      μ = Q * conj(P) / P²
-      # The orders Kₚ beyond which |μ|^Kₚ is below 1e-17 (the terms kept) and κ for 1e-19 (the recurrence)
-      m² = abs2(μ)
-      if m² < 1e-300
-        Kₚ, κ = 0, 0
-      else
-        L = log(m²)
-        Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
-      end
-      # The H by recurrence, or by their Chebyshev series where |μ| is close to 1
-      if κ <= 2_NPOW
-        _recur_H!(H, b₁, m², K, Kₚ + 2, κ)
-      else
-        _clenshaw!(H, b₁, b₂, G.cheb, 2m² / G.smax - 1, K, Kₚ + 2)
-      end
-      μⁿ[1] = 1
-      for n = 1 : min(K, Kₚ + 2) + 1
-        μⁿ[n + 1] = μⁿ[n] * μ
-      end
-      s₀ = s₊ = s₋ = zero(ComplexF64)
-      kk = min(K, Kₚ + 1)
-      for k = -kk : -1
-        a = Ph[k + K + 1, j] * C[k + K + 1, i, i′, Δ]
+      h = J / sqrt(P²)
+      P̂² = P^2 / P²
+      s₀ = h * complex(sums[i, 1], sums[i, 2])
+      e = h * P̂² * complex(sums[i, 3], sums[i, 4])
+      ē = h * conj(P̂²) * complex(sums[i, 5], sums[i, 6])
+      kS[p] = s₀
+      g11[p] = 1.5 * s₀ + (e + ē) / 4
+      g22[p] = 1.5 * s₀ - (e + ē) / 4
+      g12[p] = (e - ē) * (-im / 4)
+    end
+  end
+end
+
+# The kernels on line j pair by pair, each with its own Kₚ, and the H by recurrence or, for |μ| close to 1, from
+# their Chebyshev series
+function _kernel_line_pairs!(kS, g11, g12, g22, G::MappedKernels, ws, j, i′, Δ, J)
+  H, b₁, b₂, μⁿ, _, lw = ws
+  Nr, K = G.Nr, G.K
+  Ph, Cr, Ci = G.phases, G.Cr, G.Ci
+  @inbounds for i = 1 : Nr
+    p = i + (j - 1) * Nr
+    P = lw.P[i]
+    P² = abs2(P)
+    μ = complex(lw.μr[i], lw.μi[i])
+    m² = lw.s[i]
+    if m² < 1e-300
+      Kₚ, κ = 0, 0
+    else
+      L = log(m²)
+      Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
+    end
+    if κ <= 2_NPOW
+      _recur_H!(H, b₁, m², K, Kₚ + 2, κ)
+    else
+      _clenshaw!(H, b₁, b₂, G.cheb, 2m² / G.smax - 1, K, Kₚ + 2)
+    end
+    μⁿ[1] = 1
+    for n = 1 : min(K, Kₚ + 2) + 1
+      μⁿ[n + 1] = μⁿ[n] * μ
+    end
+    s₀ = s₊ = s₋ = zero(ComplexF64)
+    kk = min(K, Kₚ + 1)
+    for k = -kk : kk
+      a = Ph[k + K + 1, j] * complex(Cr[i, k + K + 1, i′, Δ], Ci[i, k + K + 1, i′, Δ])
+      if k < 0
         s₀ += (μⁿ[1 - k] * H[1 - k]) * a
         s₊ += (μⁿ[2 - k] * H[2K + 2 - k]) * a
         s₋ += (μⁿ[-k] * H[K + 1 - k]) * a
-      end
-      a = Ph[K + 1, j] * C[K + 1, i, i′, Δ]                            # k = 0
-      s₀ += H[1] * a
-      s₊ += (μⁿ[2] * H[2K + 2]) * a
-      s₋ += (conj(μⁿ[2]) * H[2K + 2]) * a
-      for k = 1 : kk
-        a = Ph[k + K + 1, j] * C[k + K + 1, i, i′, Δ]
+      elseif k == 0
+        s₀ += H[1] * a
+        s₊ += (μⁿ[2] * H[2K + 2]) * a
+        s₋ += (conj(μⁿ[2]) * H[2K + 2]) * a
+      else
         s₀ += (conj(μⁿ[k + 1]) * H[k + 1]) * a
         s₊ += (conj(μⁿ[k]) * H[K + 1 + k]) * a
         s₋ += (conj(μⁿ[k + 2]) * H[2K + 2 + k]) * a
       end
-      h = J / sqrt(P²)
-      P̂² = P^2 / P²
-      s = h * s₀
-      e = h * P̂² * s₊
-      ē = h * conj(P̂²) * s₋
-      kS[p] = s
-      g11[p] = 1.5 * s + (e + ē) / 4
-      g22[p] = 1.5 * s - (e + ē) / 4
-      g12[p] = (e - ē) * (-im / 4)
     end
+    h = J / sqrt(P²)
+    P̂² = P^2 / P²
+    s = h * s₀
+    e = h * P̂² * s₊
+    ē = h * conj(P̂²) * s₋
+    kS[p] = s
+    g11[p] = 1.5 * s + (e + ē) / 4
+    g22[p] = 1.5 * s - (e + ē) / 4
+    g12[p] = (e - ē) * (-im / 4)
   end
 end
 
@@ -725,21 +943,57 @@ end
 
 # Out[p, c] (Out[c, p] if `transposed`) = Σᵢ conj(B[i, p]) û[i, nms[p]] (forward = true) or
 # Σᵢ B[i, p] û[i, nms[p]], where û is the FFT (forward) or unnormalized inverse FFT in θ of column c of A,
-# reshaped to (Nr, Nθ). The columns are threaded, each with its own buffer, executing one FFTW plan
-# (execution is thread-safe; planning is not)
+# reshaped to (Nr, Nθ). The columns are threaded and taken in batches, each transformed by one FFTW plan
+# (execution is thread-safe; planning is not) and projected by one matrix product per order
 function _transform_columns(A, B, nms, Nr, Nθ, forward, transposed=false)
   Nc = size(A, 2)
   Out = transposed ? Matrix{ComplexF64}(undef, Nc, size(B, 2)) : Matrix{ComplexF64}(undef, size(B, 2), Nc)
-  buf0 = zeros(ComplexF64, Nr, Nθ)
+  blocks = _order_blocks(B, nms, forward)
+  nb = _BATCH
+  buf0 = zeros(ComplexF64, Nr, Nθ, nb)
   flags = FFTW.ESTIMATE | FFTW.UNALIGNED
   plan = forward ? plan_fft!(buf0, 2; flags=flags) : plan_bfft!(buf0, 2; flags=flags)
   chunks = collect(Iterators.partition(1 : Nc, cld(Nc, 4Threads.nthreads())))
   Threads.@threads for cs in chunks
-    buf = similar(buf0)
-    for c in cs
-      copyto!(buf, view(A, :, c))
-      plan * buf
-      _project!(Out, c, buf, B, nms, forward, transposed)
+    U = similar(buf0)
+    for cb in Iterators.partition(cs, nb)
+      for (b, c) in enumerate(cb)
+        copyto!(view(U, :, :, b), view(A, :, c))
+      end
+      plan * U
+      _project_batch!(Out, cb, U, blocks, transposed)
+    end
+  end
+  return Out
+end
+
+# Columns per batch in `_domain_operators` and `_transform_columns`
+const _BATCH = 16
+
+# The modes grouped by order: (nm, positions r, matrix of their radial basis B[:, r], conjugated if `conjugate`), for
+# the orders nm (nondecreasing in the position) that occur
+function _order_blocks(B, nms, conjugate)
+  issorted(nms) || throw(ArgumentError("the modes must be ordered by their azimuthal order"))
+  blocks = Tuple{Int, UnitRange{Int}, Matrix{ComplexF64}}[]
+  p = 1
+  while p <= length(nms)
+    r = p : searchsortedlast(nms, nms[p])
+    push!(blocks, (nms[p], r, conjugate ? conj(B[:, r]) : B[:, r]))
+    p = last(r) + 1
+  end
+  return blocks
+end
+
+# For the transformed columns U[:, :, b] of the columns cs[b] (a range): Out[cs[b], p] (Out[p, cs[b]] if not
+# `transposed`) = Σᵢ Bₙₘ[i, p] U[i, nm, b] over the order blocks (nm, r, Bₙₘ)
+function _project_batch!(Out, cs, U, blocks, transposed=true)
+  n = length(cs)
+  for (nm, r, Bₙₘ) in blocks
+    X = view(U, :, nm, 1 : n)
+    if transposed
+      mul!(view(Out, cs, r), transpose(X), Bₙₘ)
+    else
+      mul!(view(Out, r, cs), transpose(Bₙₘ), X)
     end
   end
   return Out
