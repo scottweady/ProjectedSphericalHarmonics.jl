@@ -16,55 +16,9 @@ PSH transform of function `u` on disk `D`.
 - PSH coefficients
 """
 function psh!(u::AbstractArray{ComplexF64}, D; parity=:even)
-
-  fft!(u, 2)
-
-  r = D.r
-  w = sqrt.(1 .- r.^2)
-  Nr = length(r)
-
-  uw = zeros(ComplexF64, Nr)
-  y₋₁ = zeros(ComplexF64, Nr)
-  y = zeros(ComplexF64, Nr)
-  y₊₁ = zeros(ComplexF64, Nr)
-
-  # Temporary storage for the PSH coefficients of the current mode
-  v = zeros(ComplexF64, size(u, 1))
-
-  a, am1 = D.a, D.am1
-
-  for (nm, m) in enumerate(D.Mspan)
-
-    fill!(v, zero(ComplexF64))
-
-    absm = abs(m)
-    y₋₁ .= ylm(absm, m, r)
-    y .= ylm(absm + 1, m, r)
-    uw .= u[:, nm] .* D.dw
-
-    v[absm + 1] = dot(y₋₁, uw)
-
-    if absm == D.Mℓ
-      u[:, nm] .= v
-      continue
-    end
-
-    v[absm + 2] = dot(y, uw)
-
-    for nl = (absm + 2) : D.Mℓ
-      y₊₁ .= a[nl, nm] * w .* y .+ am1[nl, nm] * y₋₁
-      v[nl + 1] = dot(y₊₁, uw)
-      y₋₁, y, y₊₁ = y, y₊₁, y₋₁
-    end
-
-    u[:, nm] .= v
-    
-  end
-
-  u .*= getproperty(D, parity)
-
+  T = _transform_plan(D, parity)
+  _psh!(reshape(u, T.Nr, T.Nθ), T)
   return u
-  
 end
 
 # Memory allocating psh
@@ -113,58 +67,134 @@ Inverse PSH transform
 - grid values
 """
 function ipsh!(u::AbstractArray{ComplexF64}, D; parity=:even)
-
-  u .*= getproperty(D, parity)
-  
-  r = D.r
-  w = sqrt.(1 .- r.^2)
-  Nr = length(r)
-
-  v = zeros(ComplexF64, Nr)
-  y₋₁ = zeros(ComplexF64, Nr)
-  y = zeros(ComplexF64, Nr)
-  y₊₁ = zeros(ComplexF64, Nr)
-
-  a, am1 = D.a, D.am1
-
-  for (nm, m) in enumerate(D.Mspan)
-
-    # Temporary storage for the grid values of the current mode
-    fill!(v, zero(ComplexF64))
-
-    # Initialize recurrence relation
-    absm = abs(m)
-    y₋₁ .= ylm(absm, m, r)
-    y .= ylm(absm + 1, m, r)
-
-    # l = m
-    v .+= u[absm + 1, nm] * y₋₁
-
-    if absm == D.Mℓ
-      u[:, nm] .= v
-      continue
-    end
-
-    # l = m + 1
-    v .+= u[absm + 2, nm] * y
-
-    # Use recursion to compute the grid values for higher radial modes
-    for nl = (absm + 2) : D.Mℓ
-      y₊₁ .= a[nl, nm] * w .* y .+ am1[nl, nm] * y₋₁
-      v .+= u[nl + 1, nm] * y₊₁
-      y₋₁, y, y₊₁ = y, y₊₁, y₋₁
-    end
-
-    # Store the computed grid values back into `u`
-    u[:, nm] .= v
-
-  end
-
-  ifft!(u, 2)
-  u .*= D.shp[2]
-
+  T = _transform_plan(D, parity)
+  _ipsh!(reshape(u, T.Nr, T.Nθ), T)
   return u
-  
+end
+
+# Precomputed pieces of the transforms of one parity on a disk, made once per disk (see
+# `_transform_plan`). The radial factor of y_ℓ^m is the same for m and -m, so the two columns are
+# transformed together: for the k-th |m| = 0, 1, …, Y[k][i, j] = y_ℓ^m(rᵢ) for the j-th retained ℓ,
+# which sits in row rows[k][j] of columns col₊[k] (m ≥ 0) and col₋[k] (-m, 0 for m = 0) of a
+# coefficient array. The columns in `empty` (|m| > Mℓ) have no retained modes
+struct _TransformPlan{F, B}
+  Nr::Int
+  Nθ::Int
+  col₊::Vector{Int}
+  col₋::Vector{Int}
+  rows::Vector{StepRange{Int, Int}}
+  Y::Vector{Matrix{Float64}}
+  empty::Vector{Int}
+  dw::Vector{Float64}
+  nmax::Int
+  fwd::F    # in-place FFT along θ
+  bwd::B    # in-place unnormalized inverse FFT along θ
+end
+
+function _TransformPlan(D, parity::Symbol)
+  parity ∈ (:even, :odd, :total) || throw(ArgumentError("parity must be :even, :odd or :total, got :$parity"))
+  Nr, Nθ = D.shp
+  Mℓ, Mₘ = D.Mℓ, D.Mₘ
+  r = Float64.(vec(D.r))
+  step, offset = parity === :total ? (1, 0) : (2, parity === :even ? 0 : 1)
+  col(m) = m >= 0 ? m + 1 : Nθ + m + 1
+  ks = 0 : min(Mₘ, Mℓ)
+  rows = [(m + offset + 1) : step : (Mℓ + 1) for m in ks]
+  Y = [Matrix{Float64}(undef, Nr, length(rows[k + 1])) for k in ks]
+  _radial_sweep(D, r) do nm, m, Ym
+    m >= 0 && (Y[m + 1] .= view(Ym, :, rows[m + 1]))
+  end
+  u = zeros(ComplexF64, Nr, Nθ)
+  flags = FFTW.ESTIMATE | FFTW.UNALIGNED
+  return _TransformPlan(Nr, Nθ, [col(m) for m in ks], [m == 0 ? 0 : col(-m) for m in ks], rows, Y,
+                        [col(m) for m in D.Mspan if abs(m) > Mℓ], Float64.(vec(D.dw)),
+                        maximum(length, rows; init=0),
+                        plan_fft!(u, 2; flags=flags), plan_bfft!(u, 2; flags=flags))
+end
+
+# The transform plan of the parity for the disk of `D` (a `Disk` or `Domain`), made on first use
+function _transform_plan(D, parity::Symbol)
+  cache, lk = D.cache
+  lock(lk) do
+    get!(() -> _TransformPlan(D, parity), cache, (:transform_plan, parity))
+  end
+end
+
+# Applies the in-place FFT plan `p` along the columns' dimension, or plans one if `u` is laid out
+# differently from the array it was made for
+function _apply!(p, u::AbstractMatrix{ComplexF64})
+  if u isa StridedMatrix && strides(u) == (1, size(u, 1))
+    p * u
+  else
+    copyto!(u, p * Matrix(u))
+  end
+  return u
+end
+
+function _psh!(u::AbstractMatrix{ComplexF64}, T::_TransformPlan)
+  _apply!(T.fwd, u)
+  Nr, dw = T.Nr, T.dw
+  X = Matrix{Float64}(undef, Nr, 4)
+  V = Matrix{Float64}(undef, T.nmax, 4)
+  @inbounds for k in eachindex(T.Y)
+    Y, rows, c₊, c₋ = T.Y[k], T.rows[k], T.col₊[k], T.col₋[k]
+    n, nc = size(Y, 2), c₋ == 0 ? 2 : 4
+    # Weighted real and imaginary parts of the columns of m and -m
+    for i = 1 : Nr
+      z = dw[i] * u[i, c₊]
+      X[i, 1], X[i, 2] = real(z), imag(z)
+    end
+    if c₋ > 0
+      for i = 1 : Nr
+        z = dw[i] * u[i, c₋]
+        X[i, 3], X[i, 4] = real(z), imag(z)
+      end
+    end
+    n > 0 && mul!(view(V, 1 : n, 1 : nc), transpose(Y), view(X, :, 1 : nc))
+    for c in (c₊, c₋)
+      c == 0 && continue
+      j₀ = c == c₊ ? 0 : 2
+      fill!(view(u, :, c), 0)
+      for (j, l) in enumerate(rows)
+        u[l, c] = complex(V[j, j₀ + 1], V[j, j₀ + 2])
+      end
+    end
+  end
+  for c in T.empty
+    fill!(view(u, :, c), 0)
+  end
+  return u
+end
+
+function _ipsh!(u::AbstractMatrix{ComplexF64}, T::_TransformPlan)
+  Nr = T.Nr
+  X = Matrix{Float64}(undef, Nr, 4)
+  V = Matrix{Float64}(undef, T.nmax, 4)
+  @inbounds for k in eachindex(T.Y)
+    Y, rows, c₊, c₋ = T.Y[k], T.rows[k], T.col₊[k], T.col₋[k]
+    n, nc = size(Y, 2), c₋ == 0 ? 2 : 4
+    for (j, l) in enumerate(rows)
+      V[j, 1], V[j, 2] = real(u[l, c₊]), imag(u[l, c₊])
+      c₋ > 0 && ((V[j, 3], V[j, 4]) = (real(u[l, c₋]), imag(u[l, c₋])))
+    end
+    if n > 0
+      mul!(view(X, :, 1 : nc), Y, view(V, 1 : n, 1 : nc))
+    else
+      fill!(X, 0)
+    end
+    for i = 1 : Nr
+      u[i, c₊] = complex(X[i, 1], X[i, 2])
+    end
+    if c₋ > 0
+      for i = 1 : Nr
+        u[i, c₋] = complex(X[i, 3], X[i, 4])
+      end
+    end
+  end
+  for c in T.empty
+    fill!(view(u, :, c), 0)
+  end
+  return _apply!(T.bwd, u)
 end
 
 # Memory allocating ipsh

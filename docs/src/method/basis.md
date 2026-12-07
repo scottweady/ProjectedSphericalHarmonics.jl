@@ -53,10 +53,14 @@ accurately as ``g``.
 ## Transforms
 
 `psh(u, D; parity)` computes the coefficients of one parity, and `ipsh(û, D; parity)` evaluates an expansion of
-one parity on the grid. Each is an FFT in ``\theta``, followed, for each order ``m``, by a sum over ``\ell`` in
-which ``y_\ell^m`` at the grid radii comes from the three-term recurrence of the associated Legendre functions in
-``\ell`` (coefficients precomputed in `D.a`, `D.am1`). The cost is ``O(M_\ell^2 M_m)`` for the sums plus
-``O(M_\ell M_m \log M_m)`` for the FFTs. A transform pair is exact for expansions in the retained modes:
+one parity on the grid. Each is an FFT in ``\theta``, followed, for each order ``m``, by a sum over ``\ell``: a
+product with the matrix of ``y_\ell^m`` at the grid radii for the retained ``\ell``. These matrices come from the
+three-term recurrence of the associated Legendre functions in ``\ell`` (coefficients in `D.a`, `D.am1`), and are
+made on the first transform of each parity and kept with the disk, with the FFT plans. The radial factor of
+``y_\ell^m`` is the same for ``m`` and ``-m``, so the two orders share one matrix product. The cost is
+``O(M_\ell^2 M_m)`` for the sums plus ``O(M_\ell M_m \log M_m)`` for the FFTs. The FFTs have length ``2M_m + 1``,
+which is slow when it has a large prime factor (``M_m = 64`` gives ``129 = 3 \cdot 43``): orders with ``2M_m + 1``
+a product of small primes, such as ``M_m = 62`` (``125 = 5^3``), transform faster. A transform pair is exact for expansions in the retained modes:
 `psh(ipsh(û, D), D)` returns `û` to rounding. Other routines built on the transforms:
 
 - `upsample(u, D, Nr, Nθ)` evaluates the expansion of `u` on a finer grid.
