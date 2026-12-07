@@ -153,7 +153,7 @@ function _winslow_domain(γ, Mℓ, Mₘ)
   Y, _ = _psh_factors(D)
   dw = vec(D.dw)
 
-  dd = _TabulatedDD(F, vec(ζ), (vec(z), vec(a), vec(b)))
+  dd = _InverseDD(F, vec(z))
   G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
   K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
 
@@ -339,11 +339,13 @@ end
 #   c⁰ₖ = μ̄ᵏ H⁰ₖ(s) (k ≥ 0, and c⁰₋ₖ = conj(c⁰ₖ)),           H⁰ₙ = Σⱼ aⱼ aⱼ₊ₙ sʲ,
 #   c⁺ₖ = μ̄ᵏ⁻¹ H⁺ₖ₋₁(s) (k ≥ 1),  c⁺ₖ = μ¹⁻ᵏ H⁻₁₋ₖ(s) (k ≤ 0),  H⁺ₙ = Σⱼ bⱼ cⱼ₊ₙ sʲ,  H⁻ₙ = Σⱼ bⱼ₊ₙ cⱼ sʲ,
 #   c⁻ₖ = conj(c⁺₋ₖ).
-# The H are smooth on [0, max |μ|²] (singular at s = 1, a fold), so they are interpolated there by one Chebyshev
-# series each, evaluated together for each pair.
+# The H are smooth on [0, max |μ|²] (singular at s = 1, a fold). For each pair only the orders with |μ|^|k| above
+# rounding are summed, and the H they use are computed by a three-term recurrence (`_recur_H!`), or, for |μ| close to 1,
+# from one Chebyshev series each on [0, max |μ|²] (`_clenshaw!`).
 #
 # The map provides P, Q for the grid points p, q (`_divdiff`, with a workspace from `_map_workspace`): the harmonic map
-# (`_HarmonicMap`) by its coefficients, the Winslow map (`winslowmap`) by tables of mean values (`_TabulatedDD`).
+# (`_HarmonicMap`) by its coefficients, the Winslow map (`winslowmap`) by the divided differences of its harmonic
+# inverse (`_InverseDD`).
 struct MappedKernels{T} <: _DomainKernels
   Nr::Int
   Nθ::Int
@@ -351,8 +353,8 @@ struct MappedKernels{T} <: _DomainKernels
   map::T
   J::Vector{Float64}
   ks::Vector{Int}                       # the k with a nonempty disk operator, |k| ≤ K
-  phases::Vector{Vector{ComplexF64}}    # e^{2ikθⱼ} of each
-  C::Vector{Array{ComplexF64, 3}}       # and its table
+  phases::Matrix{ComplexF64}            # phases[k + K + 1, j] = e^{2ikθⱼ}
+  C::Array{ComplexF64, 4}               # C[k + K + 1, i, i′, Δ], the tables of the k (zero for an empty one), k fastest
   K::Int
   smax::Float64                         # the H are interpolated on s ∈ [0, smax]
   cheb::Matrix{Float64}                 # Chebyshev coefficients: cheb[h, d + 1] of degree d for H number h
@@ -379,7 +381,16 @@ function _harmonic_tables(D, Y, dw, even)
         length(terms) == 1 || error("expected the operator of e^{2ikϕ}/r to shift the order by 2k (k = $k)")
         push!(ks, k); push!(phases, terms[1][1]); push!(C, terms[1][2])
       end
-      (ks, phases, C)
+      # Stacked with k fastest, for the sums over k in `_kernel_column!`
+      K = maximum(abs, ks)
+      Nr, Nθ = size(Y, 1), size(Y, 3)
+      Ph = zeros(ComplexF64, 2K + 1, Nθ)
+      Cs = zeros(ComplexF64, 2K + 1, Nr, Nr, Nθ)
+      for (t, k) in enumerate(ks)
+        Ph[k + K + 1, :] .= phases[t]
+        Cs[k + K + 1, :, :, :] .= C[t]
+      end
+      (ks, Ph, Cs)
     end
   end
 end
@@ -446,7 +457,7 @@ function MappedKernels(D, map, J, Y, dw, even; name="map")
 
 end
 
-_workspace(G::MappedKernels) = (zeros(_nH(G.K)), zeros(_nH(G.K)), zeros(_nH(G.K)), zeros(ComplexF64, G.K + 2),
+_workspace(G::MappedKernels) = (zeros(_nH(G.K)), zeros(3(G.K + _NPOW + 10)), zeros(_nH(G.K)), zeros(ComplexF64, G.K + 2),
                                 _map_workspace(G.map))
 _has_hypersingular(::MappedKernels) = false
 
@@ -475,10 +486,105 @@ _map_workspace(::_HarmonicMap) = nothing
   return H
 end
 
-# Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written)
+# The same for the H of the orders n ≤ n₀ only (H⁰ₙ, H⁺ₙ, H⁻ₙ₊₁): the series that `_kernel_column!` uses for a pair with
+# |μ|^(n₀-2) below rounding
+@inline function _clenshaw!(H, b₁, b₂, cheb, x, K, n₀)
+  n = size(cheb, 2)
+  r₀, r₊, r₋ = 1 : min(K, n₀) + 1, K + 2 : K + 1 + min(K, n₀), 2K + 2 : 2K + 1 + min(K + 1, n₀ + 1)
+  for r in (r₀, r₊, r₋)
+    @inbounds for h in r
+      b₁[h] = 0.0; b₂[h] = 0.0
+    end
+    @inbounds for m = n : -1 : 2
+      @simd for h in r
+        b = cheb[h, m] + 2x * b₁[h] - b₂[h]
+        b₂[h] = b₁[h]
+        b₁[h] = b
+      end
+    end
+    @inbounds @simd for h in r
+      H[h] = cheb[h, 1] + x * b₁[h] - b₂[h]
+    end
+  end
+  return H
+end
+
+# The H for a pair with |μ| not close to 1, by recurrence. Each family is the sequence of coefficients
+#   gₙ = Σⱼ C(p, j + n) C(q, j) α^{2j+n} = αⁿ Hₙ(α²)   of   (1 + αx)^p (1 + α/x)^q = Σ gₙ xⁿ,
+# with (p, q) = (-1/2, -1/2) for H⁰, (-3/2, 1/2) for H⁺ and (1/2, -3/2) for H⁻ (see `_harmonic_H`). Multiplying
+# x d/dx of it by (1 + αx)(1 + α/x) gives a three-term recurrence, which in Hₙ and s = α² reads
+#   (p - n + 1) Hₙ₋₁ = (n(1 + s) - s(p - q)) Hₙ + s(n + 1 + q) Hₙ₊₁.
+# The H are its minimal solution (Hₙ grows at most algebraically, the other solution like s⁻ⁿ), so the recurrence is run
+# backwards from far enough beyond the orders needed (Miller's algorithm): started with (0, 1) at N = nmax + κ/2 + 5,
+# where |μ|^κ is below rounding, the other solution has decayed by s^{(N - n)} at the order n, and the sequence is
+# normalized by H₀ from its power series. This costs O(nmax + κ) per family, against O(nmax · degree) for the Chebyshev
+# series.
+const _NPOW = 48
+const _LOG2_KEEP = 2log(1e-17)                   # log of |μ|² at which the terms are dropped
+const _LOG2_REC = 2log(1e-19)                    # and at which the recurrence is accurate enough
+
+# H₀ of the families, Σⱼ C(p, j) C(q, j) sʲ, to the term s^J (J ≤ _NPOW), by Horner's rule: H⁰₀ (p = q = -1/2), and
+# H⁺₀ = H⁻₀ (p, q = -3/2, 1/2)
+const _H0COEF = let binom(p, n) = (c = ones(n + 1); for j = 1 : n; c[j + 1] = c[j] * (p - j + 1) / j; end; c)
+  a, b, c = binom(-0.5, _NPOW), binom(0.5, _NPOW), binom(-1.5, _NPOW)
+  (a .* a, b .* c)
+end
+@inline function _harmonic_H0(s, J)
+  A, B = _H0COEF
+  h0 = h1 = 0.0
+  @inbounds for j = J : -1 : 0
+    h0 = muladd(h0, s, A[j + 1])
+    h1 = muladd(h1, s, B[j + 1])
+  end
+  return h0, h1
+end
+
+# 1/(p - n + 1) for the three families (p = -1/2, -3/2, 1/2), n = 1 … _NREC
+const _NREC = 1024
+const _RECIP = [1 / (p - n + 1) for n = 1 : _NREC, p in (-0.5, -1.5, 0.5)]
+
+# The H of the orders n ≤ n₀ (the same as `_clenshaw!`) for s = |μ|², with |μ|^κ below rounding (κ ≤ 2_NPOW). The three
+# recurrences run together from N (independent chains, no divisions); an error s^{N-n} relative at the order n enters
+# with |μ|ⁿ, so N ≥ (κ + n₀)/2 suffices
+@inline function _recur_H!(H, w, s, K, n₀, κ)
+  n = min(K, n₀)
+  nmax = min(K + 1, n₀ + 1)
+  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  x₁ = y₁ = z₁ = 1.0                              # the values at n + 1 and n + 2, for H⁰, H⁺, H⁻
+  x₂ = y₂ = z₂ = 0.0
+  R = _RECIP
+  @inbounds for m = N : -1 : 1
+    # (p - m + 1) Hₘ₋₁ = (m(1 + s) - s(p - q)) Hₘ + s(m + 1 + q) Hₘ₊₁, with p - q = 0, -2, 2 and q = -1/2, 1/2, -3/2
+    x = ((m * (1 + s)) * x₁ + (s * (m + 0.5)) * x₂) * R[m, 1]
+    y = ((m * (1 + s) + 2s) * y₁ + (s * (m + 1.5)) * y₂) * R[m, 2]
+    z = ((m * (1 + s) - 2s) * z₁ + (s * (m - 0.5)) * z₂) * R[m, 3]
+    if m - 1 <= nmax
+      w[m] = x; w[N + m] = y; w[2N + m] = z      # Hₘ₋₁ of each, unnormalized
+    end
+    x₂, x₁ = x₁, x
+    y₂, y₁ = y₁, y
+    z₂, z₁ = z₁, z
+  end
+  h0, h1 = _harmonic_H0(s, min(_NPOW, cld(κ, 2) + 1))
+  c₀, c₊, c₋ = h0 / w[1], h1 / w[N + 1], h1 / w[2N + 1]
+  @inbounds for i = 0 : n
+    H[i + 1] = c₀ * w[i + 1]                     # H⁰ᵢ
+  end
+  @inbounds for i = 0 : n - 1
+    H[K + 2 + i] = c₊ * w[N + i + 1]             # H⁺ᵢ
+  end
+  @inbounds for i = 1 : nmax
+    H[2K + 1 + i] = c₋ * w[2N + i + 1]           # H⁻ᵢ
+  end
+  return H
+end
+
+# Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written). The sums
+# over k stop at |k| ≤ Kₚ + 1 with |μ|^Kₚ below rounding, and only the H they use are evaluated
 function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws)
   H, b₁, b₂, μⁿ, mws = ws
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
+  Ph, C = G.phases, G.C
   η = G.ζ[q]
   i′, j′ = mod1(q, Nr), cld(q, Nr)
   J = G.J[q]
@@ -487,31 +593,46 @@ function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws)
     for i = 1 : Nr
       p = i + (j - 1) * Nr
       P, Q = _divdiff(G.map, p, q, G.ζ[p], η, mws)
-      μ = Q / P
-      _clenshaw!(H, b₁, b₂, G.cheb, 2abs2(μ) / G.smax - 1)
+      P² = abs2(P)
+      μ = Q * conj(P) / P²
+      # The orders Kₚ beyond which |μ|^Kₚ is below 1e-17 (the terms kept) and κ for 1e-19 (the recurrence)
+      m² = abs2(μ)
+      if m² < 1e-300
+        Kₚ, κ = 0, 0
+      else
+        L = log(m²)
+        Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
+      end
+      # The H by recurrence, or by their Chebyshev series where |μ| is close to 1
+      if κ <= 2_NPOW
+        _recur_H!(H, b₁, m², K, Kₚ + 2, κ)
+      else
+        _clenshaw!(H, b₁, b₂, G.cheb, 2m² / G.smax - 1, K, Kₚ + 2)
+      end
       μⁿ[1] = 1
-      for n = 1 : K + 1
+      for n = 1 : min(K, Kₚ + 2) + 1
         μⁿ[n + 1] = μⁿ[n] * μ
       end
       s₀ = s₊ = s₋ = zero(ComplexF64)
-      for t in eachindex(G.ks)
-        k = G.ks[t]
-        a = G.phases[t][j] * G.C[t][i, i′, Δ]
-        if k >= 0
-          c₀ = conj(μⁿ[k + 1]) * H[k + 1]
-          c₊ = k >= 1 ? conj(μⁿ[k]) * H[K + 1 + k] : μⁿ[2] * H[2K + 2]
-          c₋ = conj(μⁿ[k + 2]) * H[2K + 2 + k]
-        else
-          c₀ = μⁿ[1 - k] * H[1 - k]
-          c₊ = μⁿ[2 - k] * H[2K + 2 - k]
-          c₋ = μⁿ[-k] * H[K + 1 - k]
-        end
-        s₀ += c₀ * a
-        s₊ += c₊ * a
-        s₋ += c₋ * a
+      kk = min(K, Kₚ + 1)
+      for k = -kk : -1
+        a = Ph[k + K + 1, j] * C[k + K + 1, i, i′, Δ]
+        s₀ += (μⁿ[1 - k] * H[1 - k]) * a
+        s₊ += (μⁿ[2 - k] * H[2K + 2 - k]) * a
+        s₋ += (μⁿ[-k] * H[K + 1 - k]) * a
       end
-      h = J / abs(P)
-      P̂² = P^2 / abs2(P)
+      a = Ph[K + 1, j] * C[K + 1, i, i′, Δ]                            # k = 0
+      s₀ += H[1] * a
+      s₊ += (μⁿ[2] * H[2K + 2]) * a
+      s₋ += (conj(μⁿ[2]) * H[2K + 2]) * a
+      for k = 1 : kk
+        a = Ph[k + K + 1, j] * C[k + K + 1, i, i′, Δ]
+        s₀ += (conj(μⁿ[k + 1]) * H[k + 1]) * a
+        s₊ += (conj(μⁿ[k]) * H[K + 1 + k]) * a
+        s₋ += (conj(μⁿ[k + 2]) * H[2K + 2 + k]) * a
+      end
+      h = J / sqrt(P²)
+      P̂² = P^2 / P²
       s = h * s₀
       e = h * P̂² * s₊
       ē = h * conj(P̂²) * s₋

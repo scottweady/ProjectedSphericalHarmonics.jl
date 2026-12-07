@@ -165,6 +165,13 @@ let t = 2π .* (0 : 255) ./ 256
   ζ = vec(disk(6).ζ); P, Q = PSH._mean_value_tables(F, ζ); Fζ = F(ζ)
   check("  Winslow mean values: F(ζ) - F(η) = PΔζ + Q conj(Δζ): ",
         maximum(abs(Fζ[p] - Fζ[q] - (P[p, q] * (ζ[p] - ζ[q]) + Q[p, q] * conj(ζ[p] - ζ[q]))) for p in eachindex(ζ), q in eachindex(ζ)), 1e-8)
+  # The divided differences of the harmonic inverse, used for the grid operators: the same identity, and ∂F, ∂̄F on the diagonal
+  dd = PSH._InverseDD(F, Fζ); a, b = PSH._derivatives(F, ζ)
+  PQ = [PSH._divdiff(dd, p, q, ζ[p], ζ[q], nothing) for p in eachindex(ζ), q in eachindex(ζ)]
+  check("  Winslow inverse divided differences: F(ζ) - F(η) = PΔζ + Q conj(Δζ): ",
+        maximum(abs(Fζ[p] - Fζ[q] - (PQ[p, q][1] * (ζ[p] - ζ[q]) + PQ[p, q][2] * conj(ζ[p] - ζ[q]))) for p in eachindex(ζ), q in eachindex(ζ)), 1e-12)
+  check("  Winslow inverse divided differences on the diagonal: ",
+        maximum(max(abs(PQ[p, p][1] - a[p]), abs(PQ[p, p][2] - b[p])) / abs(a[p]) for p in eachindex(ζ)), 1e-11)
 
   # 4:1 ellipse sampled as a cos t + i b sin t: the Winslow map is affine, the operators those of `ellipse`
   Ω, Ωe = domain(2 .* cos.(t) .+ 0.5im .* sin.(t), 12; map=:winslow), ellipse(2.0, 0.5, 12)
@@ -179,7 +186,7 @@ let t = 2π .* (0 : 255) ./ 256
   # A chiral pinwheel, on which the harmonic map folds: against M = 32 (capacitance, drag, torque)
   @test_throws ArgumentError domain(pinwheel.(t), 16; map=:harmonic)
   # The default map is the Winslow map
-  @test getfield(domain(bean.(t), 12), :K_S).map isa PSH._TabulatedDD
+  @test getfield(domain(bean.(t), 12), :K_S).map isa PSH._InverseDD
   Ω = domain(pinwheel.(t), 24; map=:winslow)
   ref = (8.7611126079, 5.8769088666, 7.9022226086)
   check("  Winslow pinwheel, M = 24 vs M = 32: ",

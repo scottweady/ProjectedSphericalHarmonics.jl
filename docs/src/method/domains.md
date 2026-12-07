@@ -72,17 +72,20 @@ the single layer is a sum over ``k`` of smooth coefficients times the disk opera
 for `ellipse`. For ``\gamma = a\cos t + i b \sin t`` the map is affine, ``\mu`` is constant, and `domain` gives the
 operators of `ellipse(a, b, M)`.
 
-**The divided differences** are the mean values of the derivatives along the segment from ``\eta`` to ``\zeta``,
+**The divided differences** come from the inverse map. It is harmonic, so ``\zeta(z) = h(z) + \overline{g(z)}`` with
+``h = (H_\xi + iH_\eta)/2`` and ``g = (H_\xi - iH_\eta)/2`` holomorphic in ``\Omega``, known at every grid point from the
+Cauchy integrals above. Their holomorphic divided differences ``A = \Delta h/\Delta z`` and ``C = \overline{\Delta
+g/\Delta z}`` give ``\Delta\zeta = A\,\Delta z + C\,\overline{\Delta z}`` exactly, and inverting,
 
 ```math
-P = \int_0^1 \partial F(\eta + t(\zeta - \eta))\,dt, \qquad Q = \int_0^1 \bar\partial F(\eta + t(\zeta - \eta))\,dt,
+P = \frac{\bar A}{|A|^2 - |C|^2}, \qquad Q = \frac{-C}{|A|^2 - |C|^2},
 ```
 
-by Gauss–Legendre quadrature. For each pair, the number of nodes is raised until ``F(\zeta) - F(\eta) = P\,(\zeta -
-\eta) + Q\,\overline{(\zeta - \eta)}`` holds to ``10^{-9}``, up to 64 nodes; a warning says if that is not enough.
+which are ``\partial F`` and ``\bar\partial F`` on the diagonal. Both are smooth in the two points and cost
+``O(1)`` per pair. Since ``\zeta`` maps ``\Omega`` one-to-one onto a convex domain, ``h - e^{i\varphi} g`` is
+one-to-one for every ``\varphi`` (the shear theorem of Clunie and Sheil-Small), so ``|\Delta g| < |\Delta h|`` and
+``|\mu| = |C|/|A| < 1`` for every pair.
 
-On the diagonal ``\mu = \bar\partial F/\partial F``, and ``|\mu| \le k < 1`` there. For distant pairs of a strongly
-deformed shape, ``\partial F`` may turn so much along the segment that it cancels in ``P``, and ``|\mu|`` can exceed 1.
 The split is not unique: for any ``\tau``,
 
 ```math
@@ -91,8 +94,9 @@ P' = P + \tau\,Q\,e^{-2i\phi}, \qquad Q' = (1 - \tau)\,Q, \qquad
 ```
 
 satisfies the same identity, and ``\tau = 1`` gives ``\mu' = 0`` and ``P' = (F(\zeta) - F(\eta))/(\zeta - \eta)``, which
-is never zero. If any pair needs it, ``\tau`` is a smooth step in ``|\mu|``, from 0 at ``m_0 > k`` to 1 at ``m_1 < 1``, so
-that ``|\mu'| < m_1`` and only the pairs of large ``|\mu|`` change.
+is never zero. If any pair has ``|\mu| > m_1``, ``\tau`` is a smooth step in ``|\mu|``, from 0 at ``m_0 > k`` to 1 at
+``m_1 < 1`` (with ``k`` the largest ``|\bar\partial F/\partial F|``), so that only the pairs of large ``|\mu|`` change.
+By the bound above this is a guard only: none of the shapes tested needs it.
 
 **Accuracy.** The operators converge more slowly as ``|\mu|`` approaches 1 and the Jacobian of the map becomes small. A
 chiral pinwheel with five arms, ``z = r(s)\,e^{i(s + 0.6(r(s) - 1))}``, ``r = 1 + 0.3\cos 5s`` (``|\mu| \le 0.75``),
@@ -100,12 +104,12 @@ converges to six digits in its capacitance, drag and torque at ``M = 32``:
 
 | `M` | capacitance | drag | torque |
 |:--|:--|:--|:--|
-| 16 | 8.761115 | 5.877040 | 7.902250 |
-| 24 | 8.761112 | 5.876909 | 7.902228 |
-| 32 | 8.761113 | 5.876909 | 7.902223 |
+| 16 | 8.761121 | 5.877047 | 7.902231 |
+| 24 | 8.761112 | 5.876909 | 7.902230 |
+| 32 | 8.761112 | 5.876909 | 7.902221 |
 
-Strong spirals build, but are not accurate: with ``r = 1 + 0.4\cos 5s`` and a twist of 3 in place of 0.6, the divided
-differences reach only 2e-5 and the capacitance at ``M = 16`` is good to about two digits.
+Strong spirals build, but are not accurate: with ``r = 1 + 0.4\cos 5s`` and a twist of 3 in place of 0.6, ``|\mu|``
+reaches 0.985 and the capacitance is good to about two digits at ``M = 16``–32.
 
 The parametrization places the grid, and must stay smooth. Resampling a curve at equal arc length gives its
 high-curvature parts (tips, lobes) only a small share of the parameter, so the curve needs hundreds of Fourier modes
@@ -113,8 +117,10 @@ high-curvature parts (tips, lobes) only a small share of the parameter, so the c
 
 **Cost.** Each column of the grid operators (one source point) is computed from tables of the disk operators and the
 smooth factors, transformed by an FFT and projected radially, and the rows of the result are then transformed the same
-way; the grid operators are not formed. This takes ``O(N^2 M)`` time per disk operator, and the memory of the
-coefficient matrices. At ``M = 16`` the bean of the tests builds in 0.6 s and the pinwheel above in 1.4 s (laptop, 8
+way; the grid operators are not formed. The sum over ``k`` stops, for each pair, where ``|\mu|^{|k|}`` falls below
+rounding, and the coefficients of the angular expansion come from a three-term recurrence in ``k`` (run backwards, by
+Miller's algorithm). This takes at most ``O(N^2 M)`` time per disk operator, and the memory of the coefficient matrices.
+The bean of the tests and the pinwheel above build in 0.15 s at ``M = 16`` and in about 2 s at ``M = 40`` (laptop, 8
 threads). The grid operators `Ω.K_S` and `Ω.K_G` are formed when accessed, as dense ``N \times N`` matrices. A mapped
 domain keeps the LU factorization of each of its operators, made by the first solve with it, so later solves are
 triangular solves. A domain whose shape changes must be built again, with its factorizations; a moving rigid body need

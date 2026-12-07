@@ -95,8 +95,9 @@ function WinslowMap(T, z₀)
                     fft(T.γ) ./ N, round.(Int, fftfreq(N, N)), (4maximum(abs, T.γ′h))^2, z₀, k)
 end
 
-# ζ(z), ∂ζ, ∂̄ζ, and whether z is inside (or within a few nodes' spacing of the boundary), in one loop
-@inline function _inverse(F::WinslowMap, z::ComplexF64)
+# The traces Hξ, Hξ′, Hη, Hη′ at z by the barycentric Cauchy formula, and whether z is inside (or within a few nodes'
+# spacing of the boundary), in one loop
+@inline function _traces(F::WinslowMap, z::ComplexF64)
   zr, zi = reim(z)
   sr = si = Ar = Ai = Br = Bi = Cr = Ci = Dr = Di = 0.0
   m2 = Inf
@@ -124,6 +125,12 @@ end
     inside = abs(s - 2π * im) < π || m2 < F.hnear²
     Hξ, Hξ′, Hη, Hη′ = complex(Ar, Ai) / s, complex(Br, Bi) / s, complex(Cr, Ci) / s, complex(Dr, Di) / s
   end
+  return Hξ, Hξ′, Hη, Hη′, inside
+end
+
+# ζ(z), ∂ζ, ∂̄ζ, and whether z is inside
+@inline function _inverse(F::WinslowMap, z::ComplexF64)
+  Hξ, Hξ′, Hη, Hη′, inside = _traces(F, z)
   return real(Hξ) + im * real(Hη), (Hξ′ + im * Hη′) / 2, (conj(Hξ′) + im * conj(Hη′)) / 2, inside
 end
 
@@ -296,6 +303,66 @@ end
 _TabulatedDD(P, Q) = _TabulatedDD(P, Q, (Inf, Inf))
 _divdiff(T::_TabulatedDD, p, q, ζ, η, mws) = (T.P[p, q], T.Q[p, q])
 _map_workspace(::_TabulatedDD) = nothing
+
+# ---- Divided differences from the inverse map ----------------------------------------------------------------
+# The inverse map is harmonic, ζ(z) = h(z) + conj(g(z)) with h = (Hξ + iHη)/2 and g = (Hξ - iHη)/2 holomorphic in Ω. Its
+# holomorphic divided differences A = Δh/Δz, C = conj(Δg/Δz) give Δζ = A Δz + C conj(Δz) exactly, and inverting,
+#   Δz = P Δζ + Q conj(Δζ),   P = conj(A)/(|A|² - |C|²),   Q = -C/(|A|² - |C|²),
+# which on the diagonal (A = ∂ζ, C = ∂̄ζ) are ∂F and ∂̄F. P and Q are smooth (real-analytic) in both points and cost O(1)
+# per pair from h, g at the grid points, where the mean values cost a Newton solve per Gauss point. Since ζ is a
+# univalent harmonic map onto a convex domain, h - e^{iφ}g is univalent for every φ (the shear theorem of Clunie and
+# Sheil-Small), so |Δg| < |Δh| and |μ| = |Q/P| = |C|/|A| < 1 for every pair; the cutoff of `_cut_split` is kept as a guard.
+struct _InverseDD
+  z::Vector{ComplexF64}
+  h::Vector{ComplexF64}
+  g::Vector{ComplexF64}
+  a::Vector{ComplexF64}                          # ∂ζ = h′ and ∂̄ζ = conj(g′) at z
+  c::Vector{ComplexF64}
+  cut::Tuple{Float64, Float64}
+end
+
+@inline function _inverse_pq(T::_InverseDD, p, q)
+  if p == q
+    A, C = T.a[p], T.c[p]
+  else
+    # the quotients by multiplication (the points are distinct and of moderate size, so the scaling of the complex
+    # division is not needed)
+    Δ = T.z[p] - T.z[q]
+    v = conj(Δ) / abs2(Δ)
+    A, C = (T.h[p] - T.h[q]) * v, conj((T.g[p] - T.g[q]) * v)
+  end
+  d = 1 / (abs2(A) - abs2(C))
+  return conj(A) * d, -C * d
+end
+
+@inline function _divdiff(T::_InverseDD, p, q, ζ, η, mws)
+  P, Q = _inverse_pq(T, p, q)
+  (p == q || !isfinite(T.cut[1])) && return P, Q
+  return _cut_split(P, Q, ζ - η, T.cut)
+end
+_map_workspace(::_InverseDD) = nothing
+
+# h, g, ∂ζ, ∂̄ζ at the points z = F(ζ) of the grid, and the cutoff (none unless some |μ| > m₁, see `_cutoff`)
+function _InverseDD(F::WinslowMap, z::AbstractVector)
+  z = ComplexF64.(z)
+  h, g, a, c = (similar(z) for _ = 1 : 4)
+  Threads.@threads for i in eachindex(z)
+    Hξ, Hξ′, Hη, Hη′, _ = _traces(F, z[i])
+    h[i], g[i] = (Hξ + im * Hη) / 2, (Hξ - im * Hη) / 2
+    a[i], c[i] = (Hξ′ + im * Hη′) / 2, (conj(Hξ′) + im * conj(Hη′)) / 2
+  end
+  T = _InverseDD(z, h, g, a, c, (Inf, Inf))
+  m₀, m₁ = F.k + (1 - F.k) / 20, 1 - (1 - F.k) / 8
+  N = length(z)
+  big = zeros(Bool, N)
+  Threads.@threads for q = 1 : N
+    for p = 1 : N
+      P, Q = _inverse_pq(T, p, q)
+      abs(Q) > m₁ * abs(P) && (big[q] = true; break)
+    end
+  end
+  return any(big) ? _InverseDD(z, h, g, a, c, (m₀, m₁)) : T
+end
 
 function _TabulatedDD(F::WinslowMap, ζ, ZAB)
   P, Q = _mean_value_tables(F, ζ, ZAB)
