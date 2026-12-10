@@ -55,35 +55,52 @@ For k ≤ ℓ the transformed series has positive terms and w ≤ ½. For k ≥ 
 and equals the normalized Gegenbauer polynomial C_N^{(ℓ+1)}(x)/C_N^{(ℓ+1)}(1),
 N = k - ℓ - 1, computed for all k in one pass of the three-term recurrence. A direct
 Float64 ₂F₁ is unusable for k > ℓ (large parameters of opposite sign).
-"""
-function exterior_radial_table!(G, L, kmax, r)
 
-  x  = sqrt(1 - 1 / r^2)
+Near the disk (r → 1, x → 0, w → ½) the positive series grows like 2^ℓ before it decays, so it is summed with
+rescaling and combined with the prefactor in logarithms. For targets off the plane of the disk use
+`exterior_radial_table_ξ!`, which takes the oblate coordinate ξ (r = √(1 + ξ²)) and avoids forming 1 - 1/r².
+"""
+exterior_radial_table!(G, L, kmax, r) = _exterior_radial_table!(G, L, kmax, sqrt(1 - 1 / r^2), log(r))
+
+"""
+    exterior_radial_table_ξ!(G, L, kmax, ξ)
+
+`exterior_radial_table!` at r = √(1 + ξ²), from ξ ≥ 0 directly: x = ξ/√(1 + ξ²) and log r = log1p(ξ²)/2, accurate
+as ξ → 0 (targets just off the disk, see `exterior_single_layer_map`).
+"""
+exterior_radial_table_ξ!(G, L, kmax, ξ) = _exterior_radial_table!(G, L, kmax, ξ / sqrt(1 + ξ^2), log1p(ξ^2) / 2)
+
+function _exterior_radial_table!(G, L, kmax, x, lr)
+
   w  = (1 - x) / 2
-  lr = log(r)
   fill!(G, 0)
 
   for l in 0 : L
 
-    # Γ((ℓ+k+1)/2) / (Γ((k-ℓ+1)/2) Γ(ℓ+3/2)) r^{-ℓ-1}; (k-ℓ+1)/2 may be a negative half-integer
+    # log|Γ((ℓ+k+1)/2) / (Γ((k-ℓ+1)/2) Γ(ℓ+3/2)) r^{-ℓ-1}| and its sign; (k-ℓ+1)/2 may be a negative half-integer
     lg3 = loggamma(l + 1.5)
-    function prefactor(k)
+    function logprefactor(k)
       lg2, s2 = logabsgamma((k - l + 1) / 2)
-      return s2 * exp(loggamma((l + k + 1) / 2) - lg2 - lg3 - (l + 1) * lr)
+      return loggamma((l + k + 1) / 2) - lg2 - lg3 - (l + 1) * lr, s2
     end
 
-    # k ≤ ℓ: positive series in w
+    # k ≤ ℓ: positive series in w, rescaled by 2^{-900} whenever it passes 2^{900}
     for k in (l % 2) : 2 : min(l, kmax)
       A, B, C = l + k + 1, l - k + 1, l + 1.5
       s = t = 1.0
+      lscale = 0.0
       j = 0
       while true
         t *= (A + j) * (B + j) / ((C + j) * (j + 1)) * w
         s += t
         j += 1
         abs(t) < 1e-17 * s && break
+        if s > 0x1p900
+          s *= 0x1p-900; t *= 0x1p-900; lscale += 900 * log(2.0)
+        end
       end
-      G[l + 1, k + 1] = prefactor(k) * s
+      lp, sg = logprefactor(k)
+      G[l + 1, k + 1] = sg * exp(lp + lscale + log(s))
     end
 
     # k ≥ ℓ+2: R_j = C_j(x)/C_j(1), λ = ℓ+1,
@@ -97,7 +114,8 @@ function exterior_radial_table!(G, L, kmax, r)
         Rj = 2 * (j + λ - 1) / (j + 2λ - 1) * x * Rjm1 - (j - 1) / (j + 2λ - 1) * Rjm2
         Rjm2, Rjm1 = Rjm1, Rj
       end
-      G[l + 1, k + 1] = prefactor(k) * Rjm1
+      lp, sg = logprefactor(k)
+      G[l + 1, k + 1] = sg * exp(lp) * Rjm1
     end
 
   end
@@ -107,6 +125,53 @@ function exterior_radial_table!(G, L, kmax, r)
 end
 
 exterior_radial_table(L, kmax, r) = exterior_radial_table!(zeros(L + 1, kmax + 1), L, kmax, r)
+
+# Oblate spheroidal coordinates of the point (ρ, z) about the unit disk: ρ = √(1 + ξ²)√(1 - η²), |z| = ξη, ξ, η ≥ 0.
+# The disk is ξ = 0 (η = w there), its plane outside the disk is η = 0. Written without cancellation near the disk.
+function _oblate(ρ, z)
+  z = abs(z)
+  a = z^2 - (1 - ρ) * (1 + ρ)                        # ρ² + z² - 1
+  ξ² = a >= 0 ? (a + sqrt(a^2 + 4z^2)) / 2 : 2z^2 / (sqrt(a^2 + 4z^2) - a)
+  ξ = sqrt(ξ²)
+  η = ξ > 0 ? z / ξ : sqrt(max(0.0, (1 - ρ) * (1 + ρ)))
+  # in the plane outside the disk (z = 0, ρ ≥ 1): ξ = √(ρ² - 1), η = 0
+  z == 0 && ρ >= 1 && (ξ = sqrt((ρ - 1) * (ρ + 1)); η = 0.0)
+  return ξ, η
+end
+
+"""
+    exterior_single_layer_map(D::Disk, ζ, z) -> T
+
+Dense map from the even PSH coefficients of σ·w on the unit disk (in the order of `D.idx_even`) to the Laplace single
+layer 𝒮[σ](x) = (1/4π) ∫ σ(y)/|x - y| dy at the points x = (real ζ, imag ζ, z), anywhere off the disk or on it.
+
+This is the closed form used by the close evaluation (the term n = 0 of the sum above): in oblate spheroidal
+coordinates (ξ, η) about the disk the exterior single layer of y_ℓ^m/w separates as P_ℓ^m(η) Q_ℓ^m(iξ), so the rim
+value y_ℓ^m|rim of the in-plane formula becomes y_ℓ^m(η) and the radial factor is `exterior_radial_table_ξ!` at ξ.
+On the disk (ξ = 0) it reduces to 𝒮[y_ℓ^m/w] = (λ_ℓ^m/4) y_ℓ^m.
+"""
+function exterior_single_layer_map(D::Disk, ζ::AbstractVector, z::AbstractVector)
+  length(ζ) == length(z) || throw(DimensionMismatch("ζ and z must have the same length"))
+  CI = CartesianIndices(D.shp)
+  modes = [(D.Lspan[CI[ci][1]], D.Mspan[CI[ci][2]]) for ci in D.idx_even]
+  L = maximum(first, modes)
+  kmax = maximum(m -> abs(m[2]), modes)
+  pre = [sqrt(π) / 4 * (-1)^((l - m) ÷ 2) * _χ(m) for (l, m) in modes]     # as in `exterior_map` (close_eval_ellipse.jl), n = 0
+  T = zeros(ComplexF64, length(ζ), length(modes))
+  Threads.@threads for t in eachindex(ζ)
+    ρ, φ = abs(ζ[t]), angle(ζ[t])
+    ξ, η = _oblate(ρ, z[t])
+    G = exterior_radial_table_ξ!(zeros(L + 1, kmax + 1), L, kmax, ξ)
+    # y_ℓ^m at polar angle arccos η, azimuth φ: the library's ylm at the disk point √(1 - η²) e^{iφ}
+    ϱ = complex(sqrt(max(0.0, (1 - η) * (1 + η))))
+    for (p, (l, m)) in enumerate(modes)
+      T[t, p] = pre[p] * G[l + 1, abs(m) + 1] * ylm(l, m, ϱ) * cis(m * φ)
+    end
+  end
+  return T
+end
+
+exterior_single_layer_map(D::Disk, ζ::Number, z::Real) = exterior_single_layer_map(D, [ζ], [z])
 
 """
     exterior_geometry(Ω)

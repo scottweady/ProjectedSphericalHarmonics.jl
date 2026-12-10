@@ -36,6 +36,56 @@ for r in (1.005, 1.05, 2.0)
 end
 check("  Radial factor vs BigFloat series: ", err, 1e-10)
 
+# ── Radial factor from ξ, near the disk and at large ℓ ───────────────────────
+
+function radial_big_ξ(l, k, ξ)
+  setprecision(BigFloat, 512) do
+    r = sqrt(1 + big(ξ)^2)
+    A, B, C, z = big(l + k + 1) / 2, big(l - k + 1) / 2, big(l) + big(3) / 2, 1 / r^2
+    s = t = one(BigFloat)
+    j = 0
+    while j < 10 || abs(t) > big(10.0)^-40 * abs(s)
+      t *= (A + j) * (B + j) / ((C + j) * (j + 1)) * z
+      s += t
+      j += 1
+    end
+    lg2, s2 = logabsgamma((k - l + 1) / big(2))
+    return s2 * exp(loggamma(A) - lg2 - loggamma(C) - (l + 1) * log(r)) * s
+  end
+end
+
+err = 0.0
+for ξ in (0.05, 0.3), (l, k) in ((0, 0), (6, 2), (40, 0), (400, 0), (1500, 0), (1500, 10))
+  G = PSH.exterior_radial_table_ξ!(zeros(l + 1, k + 1), l, k, ξ)
+  exact = radial_big_ξ(l, k, ξ)
+  global err = max(err, Float64(abs(G[l + 1, k + 1] - exact) / abs(exact)))
+end
+check("  Radial factor from ξ (ℓ ≤ 1500) vs BigFloat: ", err, 1e-11)
+
+# ── Off-plane single layer: closed form vs the disk operator and a direct sum ─
+
+let D = disk(12)
+  c = zeros(ComplexF64, D.shp)
+  for l in 0 : D.Mℓ, mi in eachindex(D.Mspan)
+    D.even[l + 1, mi] && (c[l + 1, mi] = randn(ComplexF64) * exp(-0.3l))
+  end
+  ce = vec(c)[D.idx_even]
+  σ = ipsh(c, D) ./ D.w                              # σ·w has coefficients c
+
+  # on the disk (z = 0): the closed form is the disk's own single layer
+  T = PSH.exterior_single_layer_map(D, vec(D.z), zeros(length(D.z)))
+  ref = vec(𝒮(σ, D))
+  check("  Off-plane map on the disk vs 𝒮: ", maximum(abs, T * ce .- ref) / maximum(abs, ref), 1e-12)
+
+  # off the disk: direct sum on a fine grid (the kernel is smooth at these targets)
+  D2 = disk(96)
+  σ2 = ipsh(resize_coefficients(c, D, D2), D2) ./ D2.w
+  tg = [(0.3 + 0.2im, 0.7), (-0.8 + 0.5im, 0.4), (1.6 - 0.3im, 0.0), (0.1im, -1.2), (2.0 + 1.0im, 0.9)]
+  T = PSH.exterior_single_layer_map(D, first.(tg), last.(tg))
+  direct = [sum(σ2 .* D2.dz ./ (4π .* sqrt.(abs2.(D2.z .- x) .+ z^2))) for (x, z) in tg]
+  check("  Off-plane map vs direct sum: ", maximum(abs, T * ce .- direct) / maximum(abs, direct), 1e-11)
+end
+
 # ── Cross velocity vs upsampled direct sum ───────────────────────────────────
 
 "Random real density g = f·ω with decaying coefficients; returns even PSH coefficients."
