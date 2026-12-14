@@ -35,7 +35,7 @@ What the method does not do, and where it needs care.
 - Every body is a copy of the same `Ω`. Bodies of different shapes or sizes need separate discretizations, which
   the solver does not support.
 - Bodies must not overlap. The close-evaluation setup throws if a grid point of one is inside another. Bodies from
-  `domain` with `map = :harmonic` or `:conformal` are not checked, and have no close evaluation.
+  `domain` with `map = :conformal` are not checked, and have no close evaluation.
 - Close evaluation of a `domain` loses accuracy in tight inward dents: the relative error is about 5e-6 in those of the
   star ``1 + 0.6\cos 3t`` and of the pinwheel, against 1e-8 or better on mildly deformed shapes.
 - Close evaluation of a `domain` is slow to set up: about 0.8 s of one thread for each target very close to a body, once

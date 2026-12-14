@@ -44,9 +44,8 @@ The ellipse also stores the Fourier coefficients of ``A_0`` (`Ω.ext`, an `Ellip
 ``F(e^{it}) = \gamma(t)``. `γ` is the curve sampled at equispaced parameter values, counterclockwise.
 
 !!! note "Other maps"
-    The options `map = :harmonic` and `map = :conformal` choose older maps, kept in the code for comparison. They
-    should not be used: the harmonic map can fold on non-convex curves, and the conformal map is inaccurate on
-    elongated shapes. (Only the conformal map builds the hypersingular operator `𝒩`.)
+    The option `map = :conformal` chooses the conformal map, an older map kept in the code for comparison. It
+    should not be used: it is inaccurate on elongated shapes. (Only the conformal map builds the hypersingular operator `𝒩`.)
 
 **The map.** The Winslow map is the map whose *inverse* ``\zeta(z)`` is harmonic on ``\Omega``, with boundary values
 ``e^{it}`` at ``\gamma(t)``. The disk is convex, so by the Radó–Kneser–Choquet theorem the inverse, and so the map, is

@@ -285,10 +285,6 @@ function _volume_pq(Ω, geom::_ConformalPQ, ζ₀, η)
 end
 
 function _volume_pq(Ω, geom::_MappedPQ, ζ₀, η)
-  if geom.map isa _HarmonicMap
-    PQ = [_wirtinger_dd(geom.map.α, geom.map.β, ζ₀, e) for e in η]
-    return first.(PQ), last.(PQ)
-  end
   F = Ω.f
   F isa WinslowMap || throw(ArgumentError("𝒱 at points: unsupported map"))
   # The mean values of ∂F, ∂̄F along the segments, with the cutoff of the tables (see `_mean_values`, `_cut_split`)

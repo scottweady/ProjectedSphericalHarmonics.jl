@@ -186,8 +186,8 @@ F(ζ) - F(η) = P\\,(ζ - η) + Q\\,\\overline{(ζ - η)},
 ```
 
 smooth in both points, with ``P = F′`` and ``Q = 0`` for the conformal map and ``P = ∂F, Q = \\bar∂F`` in the limit
-``η → ζ``. ``μ = Q/P`` has ``|μ| < 1`` for the maps that `domain` accepts. Exact for `ellipse` and the harmonic map
-(polynomials), by Gauss mean values of the derivatives along the segment for the Winslow and conformal maps.
+``η → ζ``. ``μ = Q/P`` has ``|μ| < 1`` for the maps that `domain` accepts. Exact for `ellipse`, by Gauss mean
+values of the derivatives along the segment for the Winslow and conformal maps.
 """
 function divdiff(Ω::Domain, ζ::Number, η::Number)
   geom, _, _ = _volume_geometry(Ω)

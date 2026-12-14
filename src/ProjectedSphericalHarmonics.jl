@@ -34,10 +34,12 @@ export disk, Disk
 
 # Non-circular domains
 include("domains/conformal.jl")
-include("domains/harmonic.jl")
 include("domains/winslow.jl")
-include("algorithms/aca.jl")
 include("domains/domain.jl")
+include("domains/kernels/kernels.jl")
+include("domains/kernels/kernel_series.jl")
+include("domains/kernels/mapped_kernels.jl")
+include("domains/kernels/factored_transforms.jl")
 include("domains/ellipse.jl")
 
 export domain, ellipse, Domain

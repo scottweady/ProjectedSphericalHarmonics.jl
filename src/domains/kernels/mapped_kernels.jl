@@ -1,0 +1,356 @@
+# ---- Maps that are not conformal --------------------------------------------------------------------
+# For a smooth map F that is not conformal, Δz = P Δζ + Q conj(Δζ) with the Wirtinger divided differences P, Q
+# (smooth), so with μ = Q/P and ϕ the angle of Δζ on the disk,
+#   1/|Δz|        = (1/|P|)    g₀(ϕ)/|Δζ|,   g₀ = |1 + μe^{-2iϕ}|⁻¹,
+#   e^{2iψ}/|Δz|  = (P²/|P|³)  g₊(ϕ)/|Δζ|,   g₊ = e^{2iϕ}(1 + μe^{-2iϕ})²/|1 + μe^{-2iϕ}|³,
+#   e^{-2iψ}/|Δz| = (P̄²/|P|³)  g₋(ϕ)/|Δζ|,   g₋ = conj(g₊),
+# with ψ the direction of Δz. Each g = Σₖ cₖ e^{2ikϕ}, and the operators are Σₖ cₖ(μ) times the disk's grid
+# operators of e^{2ikϕ}/|Δζ| (single shifts 2k, |k| ≤ Mₘ), times J/|P| and the phases. A conformal map is μ = 0;
+# an affine one, constant μ (the ellipse). The coefficients cₖ(μ), and the series H they are made of, are in
+# `kernel_series.jl`.
+#
+# The map provides P, Q for the grid points p, q (`_divdiff`, with a workspace from `_map_workspace`): the Winslow map
+# (`winslowmap`) by the divided differences of its harmonic inverse (`_InverseDD`).
+struct MappedKernels{T} <: _DomainKernels
+  Nr::Int
+  Nθ::Int
+  ζ::Vector{ComplexF64}
+  map::T
+  J::Vector{Float64}
+  ks::Vector{Int}                       # the k with a nonempty disk operator, |k| ≤ K
+  phases::Matrix{ComplexF64}            # phases[k + K + 1, j] = e^{2ikθⱼ}
+  Cr::Array{Float64, 4}                 # real and imaginary parts of C[i, k + K + 1, i′, Δ], the tables of the k (zero
+  Ci::Array{Float64, 4}                 # for an empty one), with the target radius i fastest
+  K::Int
+  smax::Float64                         # the H are interpolated on s ∈ [0, smax]
+  cheb::Matrix{Float64}                 # Chebyshev coefficients: cheb[h, d + 1] of degree d for H number h
+end
+
+# The disk operators of e^{2ikϕ}/|ζ - η|, which depend only on the grid: built once per (Mℓ, Mₘ)
+const _HARMONIC_TABLES = Dict{Tuple{Int, Int}, Any}()
+const _HARMONIC_TABLES_LOCK = ReentrantLock()
+
+function _harmonic_tables(D, Y, dw, even)
+  lock(_HARMONIC_TABLES_LOCK) do
+    get!(_HARMONIC_TABLES, (D.Mℓ, D.Mₘ)) do
+      Mₘ = D.Mₘ
+      Nf = nextpow(2, 4Mₘ + 4)
+      kall = collect(-Mₘ : Mₘ)
+      found = Vector{Any}(nothing, length(kall))
+      Threads.@threads for t in eachindex(kall)
+        k = kall[t]
+        ĝ = zeros(ComplexF64, Nf)
+        ĝ[mod(2k, Nf) + 1] = 1
+        terms = _circulants(laplace3d_angular_matrix(ĝ, D.Lspan, D.Mspan, even), even, Y, dw)
+        isempty(terms) && continue
+        length(terms) == 1 || error("expected the operator of e^{2ikϕ}/r to shift the order by 2k (k = $k)")
+        found[t] = terms[1]
+      end
+      sel = findall(!isnothing, found)
+      ks = kall[sel]
+      phases = [found[t][1] for t in sel]
+      C = [found[t][2] for t in sel]
+      # Stacked as C[i, k, i′, Δ], split into real and imaginary parts, for the sums over k in `_kernel_column!`
+      # (vectorized over the target radius i)
+      K = maximum(abs, ks)
+      Nr, Nθ = size(Y, 1), size(Y, 3)
+      Ph = zeros(ComplexF64, 2K + 1, Nθ)
+      Cr, Ci = zeros(Nr, 2K + 1, Nr, Nθ), zeros(Nr, 2K + 1, Nr, Nθ)
+      for (t, k) in enumerate(ks)
+        Ph[k + K + 1, :] .= phases[t]
+        Cr[:, k + K + 1, :, :] .= real.(C[t])
+        Ci[:, k + K + 1, :, :] .= imag.(C[t])
+      end
+      (ks, Ph, Cr, Ci)
+    end
+  end
+end
+
+function MappedKernels(D, map, J, Y, dw, even; name="map")
+
+  Nr, _, Nθ = size(Y)
+  ζ = vec(D.ζ)
+  N = length(ζ)
+
+  # The largest |μ| over all pairs: the interval of the interpolation. |μ| ≥ 1 for some pair: the expansion in
+  # e^{2ikϕ} does not converge there (a fold)
+  μmax = zeros(N)
+  Threads.@threads for q = 1 : N
+    mws = _map_workspace(map)
+    for p = 1 : N
+      P, Q = _divdiff(map, p, q, ζ[p], ζ[q], mws)
+      μmax[q] = max(μmax[q], abs2(Q / P))
+    end
+  end
+  smax = maximum(μmax)
+  smax < 1 || throw(ArgumentError("the $name of γ is too deformed (|μ| = $(sqrt(smax)) ≥ 1 between two grid points): " *
+                                  "use a less deformed curve or another map"))
+  smax = max(smax * (1 + 1e-12), 1e-8)
+
+  ks, phases, Cr, Ci = _harmonic_tables(D, Y, dw, even)
+  K = maximum(abs, ks)
+  return MappedKernels(Nr, Nθ, ζ, map, J, ks, phases, Cr, Ci, K, smax, _harmonic_chebyshev(K, smax))
+
+end
+
+_workspace(G::MappedKernels) = (zeros(_nH(G.K)), zeros(3(G.K + _NPOW + 10)), zeros(_nH(G.K)), zeros(ComplexF64, G.K + 2),
+                                _map_workspace(G.map), _LineWork(G.Nr, G.K))
+
+# Buffers of `_kernel_column!` for one radial line of targets: the pairs' P, |μ|², μ, the three recurrences (x, y, z
+# for H⁰, H⁺, H⁻; two values each), the H (W⁰[i, n + 1] = H⁰ₙ, W⁺[i, n + 1] = H⁺ₙ, W⁻[i, n + 1] = H⁻ₙ), the powers
+# μⁿ (real and imaginary parts, Πr[i, n + 1]) and the sums s₀, s₊, s₋
+struct _LineWork
+  P::Vector{ComplexF64}
+  s::Vector{Float64}
+  μr::Vector{Float64}
+  μi::Vector{Float64}
+  rec::Matrix{Float64}
+  W⁰::Matrix{Float64}
+  W⁺::Matrix{Float64}
+  W⁻::Matrix{Float64}
+  Πr::Matrix{Float64}
+  Πi::Matrix{Float64}
+  sums::Matrix{Float64}
+end
+_LineWork(Nr, K) = _LineWork(zeros(ComplexF64, Nr), zeros(Nr), zeros(Nr), zeros(Nr), zeros(Nr, 6),
+                             (zeros(Nr, K + 3) for _ = 1 : 5)..., zeros(Nr, 6))
+_has_hypersingular(::MappedKernels) = false
+
+# Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written). The sums
+# over k stop at |k| ≤ Kₚ + 1 with |μ|^Kₚ below rounding, and only the H they use are evaluated. The targets of one
+# angle θⱼ (a radial line) are taken together, with the Kₚ and κ of the largest |μ| on the line, so that the
+# recurrences and the sums run over the radius (vectorized). The recurrence loses digits as |μ| → 1 (2e-14 at
+# |μ| = 0.8, κ = 200; 4e-12 at 0.9), so a line with κ > _KAPPA_LINE is summed pair by pair, with the H of the pairs
+# with κ > 2_NPOW from their Chebyshev series
+const _KAPPA_LINE = 200
+function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws)
+  lw, mws = ws[6], ws[5]
+  Nr, Nθ, K = G.Nr, G.Nθ, G.K
+  η = G.ζ[q]
+  i′, j′ = mod1(q, Nr), cld(q, Nr)
+  J = G.J[q]
+  for j = 1 : Nθ
+    Δ = mod(j - j′, Nθ) + 1
+    smax = 0.0
+    @inbounds for i = 1 : Nr
+      p = i + (j - 1) * Nr
+      P, Q = _divdiff(G.map, p, q, G.ζ[p], η, mws)
+      μ = Q * conj(P) / abs2(P)
+      lw.P[i] = P
+      lw.s[i] = abs2(μ)
+      lw.μr[i], lw.μi[i] = reim(μ)
+      smax = max(smax, abs2(μ))
+    end
+    # The orders Kₚ beyond which |μ|^Kₚ is below 1e-17 (the terms kept) and κ for 1e-19 (the recurrence)
+    if smax < 1e-300
+      Kₚ, κ = 0, 0
+    else
+      L = log(smax)
+      Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
+    end
+    if κ <= _KAPPA_LINE
+      _kernel_line!(kS, g11, g12, g22, G, lw, j, i′, Δ, J, Kₚ, κ)
+    else
+      _kernel_line_pairs!(kS, g11, g12, g22, G, ws, j, i′, Δ, J)
+    end
+  end
+end
+
+# The kernels on line j by the recurrence and sums vectorized over the radius
+function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, lw::_LineWork, j, i′, Δ, J, Kₚ, κ)
+  Nr, K = G.Nr, G.K
+  s, μr, μi = lw.s, lw.μr, lw.μi
+  W⁰, W⁺, W⁻, Πr, Πi = lw.W⁰, lw.W⁺, lw.W⁻, lw.Πr, lw.Πi
+  rec, sums = lw.rec, lw.sums
+
+  # The H of the orders up to n (H⁰, H⁺) and nmax (H⁻), by the three recurrences of `_recur_H!`, run from N
+  n = min(K, Kₚ + 2)
+  nmax = min(K + 1, Kₚ + 3)
+  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  R = _RECIP
+  @inbounds begin
+    for c = 1 : 6, i = 1 : Nr
+      rec[i, c] = isodd(c) ? 1.0 : 0.0          # (x₁, x₂), (y₁, y₂), (z₁, z₂)
+    end
+    for m = N : -1 : 1
+      r₀, r₊, r₋ = R[m, 1], R[m, 2], R[m, 3]
+      @simd ivdep for i = 1 : Nr
+        sᵢ = s[i]
+        a = m * (1 + sᵢ)
+        x = (a * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
+        y = ((a + 2sᵢ) * rec[i, 3] + (sᵢ * (m + 1.5)) * rec[i, 4]) * r₊
+        z = ((a - 2sᵢ) * rec[i, 5] + (sᵢ * (m - 0.5)) * rec[i, 6]) * r₋
+        rec[i, 2] = rec[i, 1]; rec[i, 1] = x
+        rec[i, 4] = rec[i, 3]; rec[i, 3] = y
+        rec[i, 6] = rec[i, 5]; rec[i, 5] = z
+      end
+      if m - 1 <= nmax
+        @simd ivdep for i = 1 : Nr
+          W⁰[i, m] = rec[i, 1]; W⁺[i, m] = rec[i, 3]; W⁻[i, m] = rec[i, 5]
+        end
+      end
+    end
+    # Normalized by H₀ (H⁰₀, and H⁺₀ = H⁻₀) from its power series, or, where that converges too slowly (|μ|^κ is
+    # below rounding only for κ > 2_NPOW), from its Chebyshev series
+    if κ <= 2_NPOW
+      Jₛ = min(_NPOW, cld(κ, 2) + 1)
+      A, B = _H0COEF
+      @simd ivdep for i = 1 : Nr
+        h0 = h1 = 0.0
+        for t = Jₛ : -1 : 0
+          h0 = muladd(h0, s[i], A[t + 1])
+          h1 = muladd(h1, s[i], B[t + 1])
+        end
+        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+      end
+    else
+      cheb, d = G.cheb, size(G.cheb, 2)
+      for i = 1 : Nr
+        x = 2s[i] / G.smax - 1
+        h0 = _chebval(cheb, 1, d, x)
+        h1 = _chebval(cheb, K + 2, d, x)
+        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+      end
+    end
+    for t = 1 : n + 1
+      @simd ivdep for i = 1 : Nr
+        W⁰[i, t] *= rec[i, 1]
+      end
+    end
+    for t = 1 : n
+      @simd ivdep for i = 1 : Nr
+        W⁺[i, t] *= rec[i, 3]
+      end
+    end
+    for t = 2 : nmax + 1
+      @simd ivdep for i = 1 : Nr
+        W⁻[i, t] *= rec[i, 5]
+      end
+    end
+
+    # The powers μⁿ, n ≤ kk + 1
+    kk = min(K, Kₚ + 1)
+    @simd ivdep for i = 1 : Nr
+      Πr[i, 1], Πi[i, 1] = 1.0, 0.0
+    end
+    for t = 2 : kk + 2
+      @simd ivdep for i = 1 : Nr
+        Πr[i, t] = Πr[i, t - 1] * μr[i] - Πi[i, t - 1] * μi[i]
+        Πi[i, t] = Πr[i, t - 1] * μi[i] + Πi[i, t - 1] * μr[i]
+      end
+    end
+
+    # k = 0: s₀ = H⁰₀ a, s₊ = μ H⁻₁ a, s₋ = μ̄ H⁻₁ a, with a = e^{0} C₀
+    Cr, Ci = G.Cr, G.Ci
+    pr, pi = reim(G.phases[K + 1, j])
+    @simd ivdep for i = 1 : Nr
+      cr, ci = Cr[i, K + 1, i′, Δ], Ci[i, K + 1, i′, Δ]
+      ar, ai = pr * cr - pi * ci, pr * ci + pi * cr
+      h = W⁻[i, 2]
+      br, bi = h * μr[i], h * μi[i]
+      sums[i, 1] = W⁰[i, 1] * ar
+      sums[i, 2] = W⁰[i, 1] * ai
+      sums[i, 3] = br * ar - bi * ai
+      sums[i, 4] = br * ai + bi * ar
+      sums[i, 5] = br * ar + bi * ai
+      sums[i, 6] = br * ai - bi * ar
+    end
+    # The pairs ±k: with α = μᵏ H⁰ₖ, β = μᵏ⁺¹ H⁻ₖ₊₁, γ = μᵏ⁻¹ H⁺ₖ₋₁ and a∓ = e^{∓2ikθ} C∓ₖ,
+    #   s₀ += α a₋ + ᾱ a₊,  s₊ += β a₋ + γ̄ a₊,  s₋ += γ a₋ + β̄ a₊
+    for k = 1 : kk
+      mr, mi = reim(G.phases[K + 1 - k, j])
+      qr, qi = reim(G.phases[K + 1 + k, j])
+      @simd ivdep for i = 1 : Nr
+        c₋r, c₋i = Cr[i, K + 1 - k, i′, Δ], Ci[i, K + 1 - k, i′, Δ]
+        c₊r, c₊i = Cr[i, K + 1 + k, i′, Δ], Ci[i, K + 1 + k, i′, Δ]
+        a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
+        a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
+        h⁰, h⁻, h⁺ = W⁰[i, k + 1], W⁻[i, k + 2], W⁺[i, k]
+        αr, αi = h⁰ * Πr[i, k + 1], h⁰ * Πi[i, k + 1]
+        βr, βi = h⁻ * Πr[i, k + 2], h⁻ * Πi[i, k + 2]
+        γr, γi = h⁺ * Πr[i, k], h⁺ * Πi[i, k]
+        # α a₋ + ᾱ a₊
+        sums[i, 1] += (αr * a₋r - αi * a₋i) + (αr * a₊r + αi * a₊i)
+        sums[i, 2] += (αr * a₋i + αi * a₋r) + (αr * a₊i - αi * a₊r)
+        # β a₋ + γ̄ a₊
+        sums[i, 3] += (βr * a₋r - βi * a₋i) + (γr * a₊r + γi * a₊i)
+        sums[i, 4] += (βr * a₋i + βi * a₋r) + (γr * a₊i - γi * a₊r)
+        # γ a₋ + β̄ a₊
+        sums[i, 5] += (γr * a₋r - γi * a₋i) + (βr * a₊r + βi * a₊i)
+        sums[i, 6] += (γr * a₋i + γi * a₋r) + (βr * a₊i - βi * a₊r)
+      end
+    end
+
+    for i = 1 : Nr
+      p = i + (j - 1) * Nr
+      P = lw.P[i]
+      P² = abs2(P)
+      h = J / sqrt(P²)
+      P̂² = P^2 / P²
+      s₀ = h * complex(sums[i, 1], sums[i, 2])
+      e = h * P̂² * complex(sums[i, 3], sums[i, 4])
+      ē = h * conj(P̂²) * complex(sums[i, 5], sums[i, 6])
+      kS[p] = s₀
+      g11[p] = 1.5 * s₀ + (e + ē) / 4
+      g22[p] = 1.5 * s₀ - (e + ē) / 4
+      g12[p] = (e - ē) * (-im / 4)
+    end
+  end
+end
+
+# The kernels on line j pair by pair, each with its own Kₚ, and the H by recurrence or, for |μ| close to 1, from
+# their Chebyshev series
+function _kernel_line_pairs!(kS, g11, g12, g22, G::MappedKernels, ws, j, i′, Δ, J)
+  H, b₁, b₂, μⁿ, _, lw = ws
+  Nr, K = G.Nr, G.K
+  Ph, Cr, Ci = G.phases, G.Cr, G.Ci
+  @inbounds for i = 1 : Nr
+    p = i + (j - 1) * Nr
+    P = lw.P[i]
+    P² = abs2(P)
+    μ = complex(lw.μr[i], lw.μi[i])
+    m² = lw.s[i]
+    if m² < 1e-300
+      Kₚ, κ = 0, 0
+    else
+      L = log(m²)
+      Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
+    end
+    if κ <= 2_NPOW
+      _recur_H!(H, b₁, m², K, Kₚ + 2, κ)
+    else
+      _clenshaw!(H, b₁, b₂, G.cheb, 2m² / G.smax - 1, K, Kₚ + 2)
+    end
+    μⁿ[1] = 1
+    for n = 1 : min(K, Kₚ + 2) + 1
+      μⁿ[n + 1] = μⁿ[n] * μ
+    end
+    s₀ = s₊ = s₋ = zero(ComplexF64)
+    kk = min(K, Kₚ + 1)
+    for k = -kk : kk
+      a = Ph[k + K + 1, j] * complex(Cr[i, k + K + 1, i′, Δ], Ci[i, k + K + 1, i′, Δ])
+      if k < 0
+        s₀ += (μⁿ[1 - k] * H[1 - k]) * a
+        s₊ += (μⁿ[2 - k] * H[2K + 2 - k]) * a
+        s₋ += (μⁿ[-k] * H[K + 1 - k]) * a
+      elseif k == 0
+        s₀ += H[1] * a
+        s₊ += (μⁿ[2] * H[2K + 2]) * a
+        s₋ += (conj(μⁿ[2]) * H[2K + 2]) * a
+      else
+        s₀ += (conj(μⁿ[k + 1]) * H[k + 1]) * a
+        s₊ += (conj(μⁿ[k]) * H[K + 1 + k]) * a
+        s₋ += (conj(μⁿ[k + 2]) * H[2K + 2 + k]) * a
+      end
+    end
+    h = J / sqrt(P²)
+    P̂² = P^2 / P²
+    s = h * s₀
+    e = h * P̂² * s₊
+    ē = h * conj(P̂²) * s₋
+    kS[p] = s
+    g11[p] = 1.5 * s + (e + ē) / 4
+    g22[p] = 1.5 * s - (e + ē) / 4
+    g12[p] = (e - ē) * (-im / 4)
+  end
+end

@@ -267,4 +267,4 @@ check("  Mobility solve, close pair, Winslow vs ellipse: ", maximum(maximum.(abs
 @test_throws ArgumentError PSH.close_eval_plan([0.0im, 0.5 + 0im], [0.0, 0.0], Ωw)
 
 # Other maps have no close evaluation
-@test PSH.close_eval_plan(xcm, θcm, domain(a .* cos.(t) .+ im .* b .* sin.(t), 8; map=:harmonic)) === nothing
+@test PSH.close_eval_plan(xcm, θcm, domain(a .* cos.(t) .+ im .* b .* sin.(t), 8; map=:conformal)) === nothing

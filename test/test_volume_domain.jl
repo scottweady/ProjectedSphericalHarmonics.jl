@@ -76,9 +76,9 @@ let a = 1.5, b = 0.67, Ω = ellipse(a, b, 24)
   check("  Δ𝒱[u] - u, 1.5 × 0.67 ellipse, M = 24: ", maximum(abs, ΔV .- uf.(Ω.z)), 1e-6)
 end
 
-# A disk-shaped domain (harmonic map, the identity) and the circular ellipse: 𝒱(1) = (r² - 1)/4, 𝒱(r²) = (r⁴ - 1)/16
+# A disk-shaped domain (Winslow map, the identity) and the circular ellipse: 𝒱(1) = (r² - 1)/4, 𝒱(r²) = (r⁴ - 1)/16
 let t = 2π .* (0 : 127) ./ 128, M = 12
-  Ωh, Ωe, D = domain(cis.(t), M; map=:harmonic), ellipse(1.0, 1.0, M), disk(M)
+  Ωh, Ωe, D = domain(cis.(t), M), ellipse(1.0, 1.0, M), disk(M)
   r² = abs2.(D.z)
   check("  𝒱(1), 𝒱(r²) on a disk-shaped domain: ",
         max(maximum(abs, 𝒱(1, Ωh) .- (r² .- 1) ./ 4), maximum(abs, 𝒱(r², Ωh) .- (r².^2 .- 1) ./ 16)), 1e-13)
@@ -87,13 +87,13 @@ let t = 2π .* (0 : 127) ./ 128, M = 12
   check("  𝒱 on a disk-shaped domain vs 𝒱 on the disk: ", maximum(abs, 𝒱(uf.(D.z), Ωh) .- 𝒱(uf.(D.z), D)), 1e-12)
 end
 
-# Non-affine maps: a reparametrized ellipse (harmonic map) and a bean (Winslow map), against brute force at points of
+# Non-affine Winslow maps: a reparametrized ellipse and a bean, against brute force at points of
 # the grid and inside
 let t = 2π .* (0 : 255) ./ 256
   s = t .+ 0.2 .* sin.(t)
   bean(s) = (1.2cos(s) - 0.15cos(2s)) + im * (0.8sin(s) + 0.45sin(s)^2 * (1 - cos(s)))
   ζs = [0.3 + 0.2im, -0.5 + 0.6im, 0.95im]
-  for (label, γ, map, Ms, tols) in (("harmonic, reparametrized 1.5 × 0.67 ellipse", 1.5 .* cos.(s) .+ 0.67im .* sin.(s), :harmonic,
+  for (label, γ, map, Ms, tols) in (("Winslow, reparametrized 1.5 × 0.67 ellipse", 1.5 .* cos.(s) .+ 0.67im .* sin.(s), :winslow,
                                      (8, 16), (1e-5, 1e-11)),
                                     ("Winslow, bean", bean.(t), :winslow, (8, 16), (1e-4, 1e-8)))
     ref = nothing

@@ -15,20 +15,21 @@ let g = τ -> exp(cos(τ + 0.3)) + 0.5sin(2τ), M = 12, n = 4M + 1
   τ = 2π .* (0 : n - 1) ./ n
   t = 2π .* (0 : 127) ./ 128
   star = @. (1 + 0.1cos(3t)) * cis(t) + 0.05cis(-2t)
-  for (name, Ω) in (("ellipse 1.5×0.67", ellipse(1.5, 0.67, 2M, 2M)), ("harmonic star", domain(star, 2M; map=:harmonic)))
+  # The Winslow map is computed, not exact: about 4e-11 on the star
+  for (name, Ω, tol) in (("ellipse 1.5×0.67", ellipse(1.5, 0.67, 2M, 2M), 1e-12), ("Winslow star", domain(star, 2M), 1e-10))
     ζ = vec(ComplexF64.(Ω.ζ))
     outer = findall(abs.(ζ) .>= maximum(abs.(ζ)) - 1e-14)[1 : 5 : end]   # 1 - |ζ| ≈ 2.6e-6
     for (kern, kname) in ((log, :log), (identity, :abs))
       L = line_matrix(Ω, n; kernel=kname)
       err = maximum(abs(L[p, :]' * g.(τ) - line_brute(Ω.f, ζ[p], kern, g)) for p in outer)
-      check("line_matrix $name, $kname, outermost ring: ", err, 1e-12)
+      check("line_matrix $name, $kname, outermost ring: ", err, tol)
     end
   end
   # divdiff on the rim reproduces the map
-  Ω = domain(star, 2M; map=:harmonic)
+  Ω = domain(star, 2M)
   ζ, η = 0.3 + 0.9im, cis(1.2)
   P, Q = divdiff(Ω, ζ, η)
-  check("divdiff, harmonic map: ", abs(Ω.f(ζ) - Ω.f(η) - P * (ζ - η) - Q * conj(ζ - η)), 1e-14)
+  check("divdiff, Winslow map: ", abs(Ω.f(ζ) - Ω.f(η) - P * (ζ - η) - Q * conj(ζ - η)), 1e-14)
 end
 
 # Volume potentials at rim targets, volume_matrix(Ω, n)
@@ -56,12 +57,12 @@ let f = z -> exp(real(z)) * cos(imag(z)) + real(z)^2, M = 12, n = 4M + 1
   check("volume_matrix(Ω, n) vs 𝒱 at the rim points, 1.5×0.67 ellipse: ",
         maximum(abs, V * vec(f.(Ω.z)) ./ 2π .- 𝒱(1.5 .* cos.(τ) .+ 0.67im .* sin.(τ), f.(Ω.z), Ω)), 1e-13)
   t = 2π .* (0 : 127) ./ 128
-  Ω = domain(@.((1 + 0.1cos(3t)) * cis(t) + 0.05cis(-2t)), 2M; map=:harmonic)
+  Ω = domain(@.((1 + 0.1cos(3t)) * cis(t) + 0.05cis(-2t)), 2M)
   J = p -> ((a, b) = Ω.df(p); abs2(a) - abs2(b))
   for (kern, kname) in ((log, :log), (identity, :abs))
     V = volume_matrix(Ω, n; kernel=kname)
     err = maximum(abs(transpose(V[j, :]) * vec(f.(Ω.z)) - rim_brute(Ω.f, J, τ[j], kern, f)) for j in 1 : 6 : n)
     # disk(24) resolves the density to about 1e-12 here (5e-15 at disk(32))
-    check("volume_matrix(Ω, n), harmonic star, $kname, rim targets: ", err, 1e-11)
+    check("volume_matrix(Ω, n), Winslow star, $kname, rim targets: ", err, 1e-11)
   end
 end

@@ -114,5 +114,4 @@ suspension_self_matrix
 
 ```@docs
 gmres
-aca
 ```

@@ -10,7 +10,7 @@ m = 1 - (b/a)^2
 γₑ = range(0, 2π, 128)[1:end-1] .|> θ -> a*cos(θ) + im*b*sin(θ)
 for (label, Ω, tolσ, tolF) in [("angle", ellipse(a, b, M), 1e-9, 1e-11),
                                ("conformal", domain(γₑ, M; map=:conformal), 1e-3, 1e-7),
-                               ("harmonic", domain(γₑ, M; map=:harmonic), 1e-9, 1e-11)]
+                               ("Winslow", domain(γₑ, M), 1e-7, 1e-11)]
 
   local x, y = real.(Ω.z), imag.(Ω.z)
 
@@ -64,7 +64,7 @@ end
 
 # A Domain factors each operator once; repeated solves reuse it
 let θ = range(0, 2π, 129)[1:end-1]
-  Ω = domain(1.5 .* cos.(θ) .+ im .* (sin.(θ) .+ 0.3 .* sin.(2θ)), 12; map=:harmonic)
+  Ω = domain(1.5 .* cos.(θ) .+ im .* (sin.(θ) .+ 0.3 .* sin.(2θ)), 12)
   f = 𝒮_st⁻¹((1.0, 0.0), Ω)
   F = PSH.factorization(Ω, Ω.K̂_G)
   f2 = 𝒮_st⁻¹((1.0, 0.0), Ω)
@@ -109,8 +109,8 @@ let θ = range(0, 2π, 129)[1:end-1], M = 8
   @test Ω.K_G[2, 1] === Ω.K_G[1, 2] || Ω.K_G[2, 1] == Ω.K_G[1, 2]
 end
 
-# Harmonic maps (the default): the harmonic extension of the boundary samples
-println("Testing harmonic maps...")
+# A reparametrized ellipse: the Winslow map is not affine, against the exact capacitance and drag
+println("Testing Winslow maps against exact values...")
 let a = 2.0, b = 0.5, t = 2π .* (0 : 255) ./ 256
   m = 1 - (b / a)^2
   Cex = 4π * a / ellipk(m)
@@ -118,32 +118,28 @@ let a = 2.0, b = 0.5, t = 2π .* (0 : 255) ./ 256
   caperr(Ω) = abs(integral(𝒮⁻¹(1.0, Ω), Ω) - Cex) / Cex
   dragerr(Ω) = abs(integral(𝒮_st⁻¹((1.0, 0.0), Ω)[1], Ω) - Fex) / Fex
 
-  # γ = a cos t + i b sin t: the affine map, the operators of `ellipse`
-  Ω, Ωe = domain(a .* cos.(t) .+ im .* b .* sin.(t), 16; map=:harmonic), ellipse(a, b, 16)
-  check("  harmonic K̂_S vs ellipse (4:1): ", relerr(Ω.K̂_S, Ωe.K̂_S), 1e-12)
-  check("  harmonic K̂_G vs ellipse (4:1): ", maximum(relerr(Ω.K̂_G[k], Ωe.K̂_G[k]) for k in eachindex(Ωe.K̂_G)), 1e-12)
-
-  # Another parametrization: a map that is not affine, converging spectrally (the conformal map is off by ~40%)
+  # The conformal map is off by ~40% here
   s = t .+ 0.2 .* sin.(2t)
-  Ω = domain(a .* cos.(s) .+ im .* b .* sin.(s), 24; map=:harmonic)
-  check("  harmonic capacitance, 4:1 ellipse, reparametrized, M = 24: ", caperr(Ω), 1e-11)
-  check("  harmonic drag, 4:1 ellipse, reparametrized, M = 24: ", dragerr(Ω), 1e-10)
+  Ω = domain(a .* cos.(s) .+ im .* b .* sin.(s), 24)
+  check("  Winslow capacitance, 4:1 ellipse, reparametrized, M = 24: ", caperr(Ω), 1e-11)
+  check("  Winslow drag, 4:1 ellipse, reparametrized, M = 24: ", dragerr(Ω), 1e-10)
 end
 
 # Against the conformal map where that is accurate, and independent of the parametrization
 let t = 2π .* (0 : 255) ./ 256, curve(s) = (1 + 0.15cos(3s)) * cis(s)
   cap(Ω) = integral(𝒮⁻¹(1.0, Ω), Ω)
   drag(Ω) = integral(𝒮_st⁻¹((1.0, 0.0), Ω)[1], Ω)
-  Ωc, Ωh = domain(curve.(t), 32; map=:conformal), domain(curve.(t), 24; map=:harmonic)
-  Ωh2 = domain(curve.(t .+ 0.2 .* sin.(t)), 24; map=:harmonic)
-  check("  harmonic vs conformal, three-lobed capacitance: ", abs(cap(Ωh) - cap(Ωc)) / abs(cap(Ωc)), 1e-10)
-  check("  harmonic vs conformal, three-lobed drag: ", abs(drag(Ωh) - drag(Ωc)) / abs(drag(Ωc)), 1e-10)
-  check("  harmonic, two parametrizations, three-lobed capacitance: ", abs(cap(Ωh2) - cap(Ωh)) / abs(cap(Ωh)), 1e-10)
+  Ωc, Ωw = domain(curve.(t), 32; map=:conformal), domain(curve.(t), 24)
+  Ωw2 = domain(curve.(t .+ 0.2 .* sin.(t)), 24)
+  check("  Winslow vs conformal, three-lobed capacitance: ", abs(cap(Ωw) - cap(Ωc)) / abs(cap(Ωc)), 1e-10)
+  check("  Winslow vs conformal, three-lobed drag: ", abs(drag(Ωw) - drag(Ωc)) / abs(drag(Ωc)), 1e-10)
+  check("  Winslow, two parametrizations, three-lobed capacitance: ", abs(cap(Ωw2) - cap(Ωw)) / abs(cap(Ωw)), 1e-10)
 end
 
-# A harmonic map that folds is an error, as is an unknown map
+# The removed harmonic map warns and falls back to the Winslow map; an unknown map is an error
 let t = 2π .* (0 : 127) ./ 128
-  @test_throws ArgumentError domain((1 .+ 0.6 .* cos.(3t)) .* cis.(t), 12; map=:harmonic)
+  Ω = @test_logs (:warn, r"deprecated") domain(cis.(t), 8; map=:harmonic)
+  @test getfield(Ω, :K_S).map isa PSH._InverseDD
   @test_throws ArgumentError domain(cis.(t), 8; map=:mobius)
 end
 
@@ -177,14 +173,13 @@ let t = 2π .* (0 : 255) ./ 256
   Ω, Ωe = domain(2 .* cos.(t) .+ 0.5im .* sin.(t), 12; map=:winslow), ellipse(2.0, 0.5, 12)
   check("  Winslow K̂_S, K̂_G vs ellipse (4:1): ", max(relerr(Ω.K̂_S, Ωe.K̂_S), maximum(relerr(Ω.K̂_G[k], Ωe.K̂_G[k]) for k in eachindex(Ωe.K̂_G))), 1e-10)
 
-  # The bean, against the harmonic map
+  # The bean, M = 16 against M = 24
   bean(s) = (1.2cos(s) - 0.15cos(2s)) + im * (0.8sin(s) + 0.45sin(s)^2 * (1 - cos(s)))
-  Ωw, Ωh = domain(bean.(t), 16; map=:winslow), domain(bean.(t), 24; map=:harmonic)
-  check("  Winslow vs harmonic, bean capacitance: ", abs(cap(Ωw) - cap(Ωh)) / abs(cap(Ωh)), 1e-8)
-  check("  Winslow vs harmonic, bean drag: ", abs(drag(Ωw) - drag(Ωh)) / abs(drag(Ωh)), 1e-8)
+  Ωw, Ωr = domain(bean.(t), 16), domain(bean.(t), 24)
+  check("  Winslow bean capacitance, M = 16 vs M = 24: ", abs(cap(Ωw) - cap(Ωr)) / abs(cap(Ωr)), 1e-8)
+  check("  Winslow bean drag, M = 16 vs M = 24: ", abs(drag(Ωw) - drag(Ωr)) / abs(drag(Ωr)), 1e-8)
 
-  # A chiral pinwheel, on which the harmonic map folds: against M = 32 (capacitance, drag, torque)
-  @test_throws ArgumentError domain(pinwheel.(t), 16; map=:harmonic)
+  # A chiral pinwheel: against M = 32 (capacitance, drag, torque)
   # The default map is the Winslow map
   @test getfield(domain(bean.(t), 12), :K_S).map isa PSH._InverseDD
   Ω = domain(pinwheel.(t), 24; map=:winslow)
