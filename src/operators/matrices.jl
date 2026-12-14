@@ -169,6 +169,69 @@ function laplace3d_angular_matrix(ĝ::AbstractVector, Lspan, Mspan, idx; tol=1e-
 
 end
 
+"""
+    laplace3d_angular_hypersingular_matrix(g, Lspan, Mspan, idx; Nθ=nothing, tol=1e-14)
+
+Sparse PSH matrix, on the odd modes `idx`, of the hypersingular operator with the kernel
+``g(ϕ)/(4π|ζ - η|^3)`` (finite part), ``ϕ`` the angle of ``ζ - η``: the counterpart of
+`laplace3d_angular_matrix` for densities ``w`` times a smooth function, in the convention of `𝒩` on the
+disk (``g = 1`` gives `D.K̂_N`).
+
+Since ``e^{inϕ}/r^3 = Δ(e^{inϕ}/r)/(1 - n^2)`` and the density vanishes on the edge, the term ``e^{inϕ}`` of
+``g`` is ``4/(1 - n^2)\\, ∂_ζ S_n ∂_{\\bar ζ}``, with ``S_n`` the operator of ``e^{inϕ}/(4π r)``. On the disk
+``w∂_{\\bar ζ} y_ℓ^m = c_ℓ^{-m} y_ℓ^{m+1}`` and ``w∂_ζ y_ℓ^m = c_ℓ^m y_ℓ^{m-1}`` (`D.∂ζ̂`), so the entry from
+``y_ℓ^m`` to ``y_ℓ^{m+n}`` is ``ĝ_n \\, 4/(1 - n^2) \\, c_ℓ^{m+n+1} c_ℓ^{-m} \\, C_ℓ^{m+1,n}`` (`Clmn`): exact, with
+no truncation of the intermediate orders. Only even ``n`` map odd modes to odd modes; the odd Fourier
+coefficients of ``g`` are ignored (they vanish for an even kernel, ``g(ϕ + π) = g(ϕ)``).
+
+# Arguments
+- as in `laplace3d_angular_matrix`, with `idx` the linear indices of the odd PSH modes
+"""
+function laplace3d_angular_hypersingular_matrix(g, Lspan, Mspan, idx; Nθ=nothing, tol=1e-14)
+  Mₘ = length(Mspan) ÷ 2
+  if isnothing(Nθ)
+    ĝ = fourier_coeffs(g; N0=nextpow(2, 4Mₘ + 4), tol=min(tol, 1e-15))
+  else
+    ts = 2π .* (0:Nθ-1) ./ Nθ
+    ĝ  = fft(g.(ts)) ./ Nθ
+  end
+  return laplace3d_angular_hypersingular_matrix(ĝ, Lspan, Mspan, idx; tol=tol)
+end
+
+function laplace3d_angular_hypersingular_matrix(ĝ::AbstractVector, Lspan, Mspan, idx; tol=1e-14)
+
+  Nl, Nm = length(Lspan), length(Mspan)
+  Mₘ = Nm ÷ 2
+  Nθ = length(ĝ)
+  k_to_fft_idx(k) = k >= 0 ? k + 1 : k + Nθ + 1
+  m_to_nm(m) = m >= 0 ? m + 1 : m + Nm + 1
+  # w∂_ζ y_ℓ^m = c(ℓ, m) y_ℓ^{m-1}, as `D.∂ζ̂`
+  c(l, m) = 0.5 * Nlm(l, m, l, m - 1) * ((m <= 0) - (m > 0) * ((l + m) * (l - m + 1.0)))
+
+  LI = LinearIndices((Nl, Nm))
+  Is, Js, Vs = Int[], Int[], ComplexF64[]
+
+  for n in vcat(0:Nθ÷2-1, -(Nθ÷2):-1)
+    (isodd(n) || abs(n) > 2Mₘ) && continue
+    ĝn = ĝ[k_to_fft_idx(n)]
+    abs(ĝn) < tol && continue
+    for m in -Mₘ : Mₘ                       # source order; the target is m + n
+      abs(m + n) > Mₘ && continue
+      for (nl, l) in enumerate(Lspan)
+        (isodd(l + m) && abs(m) < l && abs(m + n) < l) || continue
+        v = Clmn(l, m + 1, n)
+        iszero(v) && continue
+        push!(Is, LI[nl, m_to_nm(m + n)])
+        push!(Js, LI[nl, m_to_nm(m)])
+        push!(Vs, ĝn * 4 / (1 - n^2) * c(l, m + n + 1) * c(l, -m) * v)
+      end
+    end
+  end
+
+  return sparse(Is, Js, Vs, Nl * Nm, Nl * Nm)[idx, idx]
+
+end
+
 
 """
     stokes3d_single_layer_matrix(D::Disk)

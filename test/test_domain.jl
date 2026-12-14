@@ -27,6 +27,21 @@ for (label, Ω, tolσ, tolF) in [("angle", ellipse(a, b, M), 1e-9, 1e-11),
 
 end
 
+# Hypersingular operator on the ellipse: 𝒩[w_e] = −2κ₀E(m)/(πb), with w_e = √(1 − x²/a² − y²/b²) and κ₀ the disk's
+# 𝒩[w] (Ω.w is w_e on the ellipse), and the circle a = b, the disk's operator on every mode
+let κ₀ = -real(𝒩(disk(8).w, disk(8))[1])
+  for (a, b) in ((1.5, 1.0), (4.0, 1.0))
+    Ω = ellipse(a, b, 24)
+    exact = -2κ₀ * ellipe(1 - (b / a)^2) / (π * b)
+    check("  Max error in 𝒩[w_e] on the ellipse $a:$b: ", maximum(abs, 𝒩(Ω.w, Ω) .- exact) / abs(exact), 1e-10)
+    check("  Max error in 𝒩⁻¹[1] on the ellipse $a:$b: ", maximum(abs, 𝒩⁻¹(1.0, Ω) .- Ω.w ./ exact) / abs(1 / exact), 1e-12)
+  end
+  Ω, D = ellipse(1.0, 1.0, 12), disk(12)
+  odd = findall(vec(D.odd))
+  check("  Ellipse K̂_N at a = b vs the disk's: ",
+        maximum(abs, Ω.K̂_N - ProjectedSphericalHarmonics.Diagonal(D.K̂_N[odd])) / maximum(abs, D.K̂_N[odd]), 1e-13)
+end
+
 println("Testing transform matrices and the construction of conformal domains...")
 
 const PSH = ProjectedSphericalHarmonics

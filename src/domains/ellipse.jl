@@ -2,7 +2,8 @@
 """
     ellipse(Mℓ, Mₘ)
 
-Discretization of an ellipse under affine transformation of the unit disk.
+Discretization of an ellipse under affine transformation of the unit disk. The single layer, Stokes and
+hypersingular operators (`𝒮`, `𝒮_st`, `𝒩` and their inverses) are sparse angular kernels on the disk.
 
 # Arguments
 - `a` : semi-major axis
@@ -33,6 +34,7 @@ function ellipse(a, b, Mℓ::Int, Mₘ::Int; tol=1e-15)
   # Even and odd boolean
   even = (L .+ M) .% 2 .== 0 .&& abs.(M) .<= L
   idx_even = findall(vec(even))
+  idx_odd = findall(vec((L .+ M) .% 2 .== 1 .&& abs.(M) .<= L))
   
   # Angular representation of singularity swap
   ρ(θ) = sqrt(a^2 * cos(θ)^2 + b^2 * sin(θ)^2)
@@ -40,6 +42,9 @@ function ellipse(a, b, Mℓ::Int, Mₘ::Int; tol=1e-15)
 
   # Single layer operator in coefficient space
   K̂_S = laplace3d_angular_matrix(g, L, M, idx_even; tol=tol)
+
+  # Hypersingular operator: the kernel 1/|z - z'|³ is ab/(ρ³|ζ - ζ'|³) on the disk
+  K̂_N = laplace3d_angular_hypersingular_matrix(θ -> a * b / ρ(θ)^3, L, M, idx_odd; tol=tol)
   
   # Stokes operator in coefficient space. The angular kernels are the entries of
   # A₀(θ) = ab (I + γ̂γ̂)/|γ₀|, γ₀ = (a cos θ, b sin θ), whose Fourier coefficients
@@ -55,7 +60,7 @@ function ellipse(a, b, Mℓ::Int, Mₘ::Int; tol=1e-15)
   ext = EllipseGeometry(a, b, (ĝ11, ĝ12, ĝ22))
 
   # Return domain struct
-  return Domain(D, f, df, z, dz, [], [], [], K̂_S, [], K̂_G, ext)
+  return Domain(D, f, df, z, dz, [], [], [], K̂_S, K̂_N, K̂_G, ext)
 
 end
 

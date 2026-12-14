@@ -31,6 +31,12 @@ the disk's, since ``1/\rho(\phi)`` has infinitely many Fourier modes. The number
 1e-14, and grows as ``b/a`` decreases. Building an ellipse is cheap: about 3 ms and 1.3 MiB at ``M = 16``, and
 0.02 s and 5 MiB at ``M = 24``.
 
+The hypersingular kernel is ``ab/(\rho(\phi)^3|\zeta - \eta|^3)``, again an angular kernel, now on the odd PSH.
+Since ``e^{in\phi}/r^3 = \Delta(e^{in\phi}/r)/(1 - n^2)`` and the density vanishes on the edge, each Fourier mode
+(``n`` even) is ``4/(1 - n^2)\,\partial_\zeta S_n \partial_{\bar\zeta}``, with ``S_n`` the single layer operator of
+``e^{in\phi}/r``. The derivatives shift the order by one, so each mode is again a single diagonal, known in
+closed form (`laplace3d_angular_hypersingular_matrix`).
+
 The ellipse also stores the Fourier coefficients of ``A_0`` (`Ω.ext`, an `EllipseGeometry`), which the
 [close evaluation](@ref method-suspensions) between bodies uses.
 
@@ -67,8 +73,8 @@ divided differences ``F(\zeta) - F(\eta) = P\,(\zeta - \eta) + Q\,\overline{(\ze
 with ``\phi`` the angle of ``\zeta - \eta``. The angular factor is a Fourier series in ``e^{2ik\phi}``, with
 coefficients ``\mu^{|k|}`` or ``\bar\mu^{|k|}`` times functions of ``|\mu|^2``, interpolated once per domain. So
 the single layer is a sum over ``k`` of smooth coefficients times the disk operators of the kernels
-``e^{2ik\phi}/|\zeta - \eta|``. The Stokes kernels expand the same way. There is no hypersingular operator `𝒩`, as
-for `ellipse`. For ``\gamma = a\cos t + i b \sin t`` the map is affine, ``\mu`` is constant, and `domain` gives the
+``e^{2ik\phi}/|\zeta - \eta|``. The Stokes kernels expand the same way. There is no hypersingular operator `𝒩`
+(`ellipse` has one). For ``\gamma = a\cos t + i b \sin t`` the map is affine, ``\mu`` is constant, and `domain` gives the
 operators of `ellipse(a, b, M)`.
 
 **The divided differences** come from the inverse map. It is harmonic, so ``\zeta(z) = h(z) + \overline{g(z)}`` with

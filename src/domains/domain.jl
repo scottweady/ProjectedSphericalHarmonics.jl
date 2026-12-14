@@ -59,7 +59,7 @@ Discretization of the inside of the closed curve `γ`, the image of the unit dis
 The map is the Winslow (elliptic grid generation) map, whose inverse is harmonic (see `winslowmap`). It is one-to-one
 for any smooth simply connected domain. The parametrization of `γ` places the grid: the boundary point ``e^{it}`` of
 the disk goes to ``γ(t)``. `γ = a cos t + i b sin t` gives the affine map of `ellipse`. There is no hypersingular
-operator `𝒩`. Strongly deformed shapes converge slowly.
+operator `𝒩` (`ellipse` has one). Strongly deformed shapes converge slowly.
 
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
