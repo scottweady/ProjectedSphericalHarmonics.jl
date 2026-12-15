@@ -152,7 +152,7 @@ let t = 2π .* (0 : 255) ./ 256, curve(s) = (1 + 0.15cos(3s)) * cis(s)
 end
 
 # The removed harmonic map warns and falls back to the Winslow map; an unknown map is an error
-let t = 2π .* (0 : 127) ./ 128
+let t = 2π .* (0 : 63) ./ 64
   Ω = @test_logs (:warn, r"deprecated") domain(cis.(t), 8; map=:harmonic)
   @test getfield(Ω, :K_S).map isa PSH._InverseDD
   @test_throws ArgumentError domain(cis.(t), 8; map=:mobius)
@@ -212,4 +212,16 @@ let t = 2π .* (0 : 255) ./ 256
   check("  𝒮_st⁻¹ by GMRES vs LU (pinwheel): ",
         maximum(maximum(abs.(Fg[k] .- Fl[k])) for k = 1 : 2) / maximum(abs.(Fl[1])), 1e-10)
   @test_throws ArgumentError 𝒮⁻¹(f, Ω; method=:cholesky)
+
+  # The curve as a function, or with its endpoint repeated: the same samples as γ(t), t = 2πj/N
+  star(s) = (1 + 0.2cos(5s)) * cis(s)
+  g = PSH.boundary_samples(star)
+  @test length(g) == 64
+  @test g ≈ star.(2π .* (0 : 63) ./ 64)
+  @test (@test_logs (:warn, r"repeats the first") PSH.boundary_samples(star.(range(0, 2π, 257)))) ≈ star.(t)
+  @test (@test_logs PSH.boundary_samples(star.(t))) == star.(t)
+  Ωf, Ωv = domain(star, 8), domain(star.(2π .* (0 : 63) ./ 64), 8)
+  check("  domain from a function vs from its samples: ", relerr(Ωf.K̂_S, Ωv.K̂_S), 1e-13)
+  Ωd = @test_logs (:warn, r"repeats the first") domain(star.(range(0, 2π, 257)), 8)
+  check("  domain with a repeated endpoint vs without: ", maximum(abs.(Ωd.z .- domain(star.(t), 8).z)), 1e-12)
 end

@@ -379,13 +379,13 @@ end
     winslowmap(γ; tol=1e-8) -> F::WinslowMap
 
 The Winslow map of the disk onto the inside of the closed curve `γ` (samples at equispaced parameter values,
-counterclockwise): the map ``F`` with ``F(e^{it}) = γ(t)`` whose inverse is harmonic. It is one-to-one for any smooth
+counterclockwise, or a function of ``t``: see `boundary_samples`): the map ``F`` with ``F(e^{it}) = γ(t)`` whose inverse is harmonic. It is one-to-one for any smooth
 simply connected domain. The boundary is upsampled until the boundary values of the derivative of the inverse map
 change by less than `tol` (relative) when the number of nodes is doubled.
 """
 function winslowmap(γ; tol=1e-8)
 
-  γ = vec(ComplexF64.(γ))
+  γ = boundary_samples(γ)
   N = length(γ)
 
   α, T, err = 1, _winslow_traces(γ, 1), Inf

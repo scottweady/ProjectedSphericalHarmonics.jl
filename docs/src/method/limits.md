@@ -6,13 +6,14 @@ What the method does not do, and where it needs care.
 - Surfaces are flat: a disk, an ellipse, or the inside of one smooth closed curve, in the plane ``z = 0``. There
   are no holes, no corners, and no curved surfaces.
 - Mapped domains (`domain`) are experimental; the next items are their known limits.
-- Mapped domains have no hypersingular operator `𝒩`.
+- Mapped domains have no hypersingular operator `𝒩` (`ellipse` has one).
 - How deformed a mapped domain can be is limited by the spectral discretization: the operators converge more slowly as
   ``|\mu|`` approaches 1. Chiral pinwheels like the one in [Mapped domains](@ref method-domains) reach six digits at
   ``M = 32``; strong spirals are good to about two digits at ``M = 16``.
 - The curve must be smooth and resolved by its samples.
 - `domain` builds dense matrices in coefficient space, of size about ``N/4`` (``N`` grid points): 10 MiB at
-  ``M = 24``, growing like ``M^4`` in memory and ``M^6`` in time. Ellipses should use `ellipse`, which is sparse
+  ``M = 24``, growing like ``M^4`` in memory and at most ``M^5`` in build time. The LU factorization made by the first
+  solve grows like ``M^6``; `method=:gmres` avoids it. Ellipses should use `ellipse`, which is sparse
   and cheap.
 
 **Operators**
@@ -21,7 +22,8 @@ What the method does not do, and where it needs care.
 - The differential operators (`∂ζ`, `∂ζ̄`, `grad`, `∂x`, `∂y`, `div`, `lap`) divide by ``w`` in coefficient space,
   which is ill-conditioned. They lose digits as the resolution grows. `∂n` does not have this problem.
 - These are defined on the disk only: `𝒱`, `ℬ`, `𝒯`, `𝒯_vol`, `𝒮𝒩⁻¹`, `Δ⁻¹`, the differential operators, and the shape
-  derivatives. The layer potentials `𝒮`, `𝒩`, their inverses, and the Stokes operators work on every domain.
+  derivatives. The layer potentials `𝒮`, `𝒩`, their inverses, and the Stokes operators work on every domain,
+  except `𝒩` and `𝒩⁻¹` on `domain`.
 - Densities must have the edge behavior the operator expects: ``g/w`` for `𝒮`, `𝒯` and `𝒮_st`, ``w g`` for `𝒩`.
   A density without it, such as a smooth density passed to `𝒮`, still converges, but only algebraically.
 - `𝒮_st(tgt, f, Ω)` (the flow off a body) is direct quadrature over the grid, inaccurate within a few grid spacings

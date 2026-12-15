@@ -47,7 +47,7 @@ The ellipse also stores the Fourier coefficients of ``A_0`` (`Ω.ext`, an `Ellip
     dense. For ellipses, use `ellipse`.
 
 `domain(γ, Mℓ, Mₘ)` discretizes the inside of a closed curve, the image of the disk under the Winslow map ``F``, with
-``F(e^{it}) = \gamma(t)``. `γ` is the curve sampled at equispaced parameter values, counterclockwise.
+``F(e^{it}) = \gamma(t)``. `γ` is the curve, counterclockwise: either its samples at ``t_j = 2\pi j/N``, ``j = 0, \dots, N-1`` (a repeated endpoint ``\gamma(2\pi) = \gamma(0)``, as from `range(0, 2π, N)`, is dropped with a warning), or a ``2\pi``-periodic function `t -> γ(t)`, which is sampled at ``N = 64, 128, \dots`` points until its Fourier coefficients are resolved to machine precision.
 
 !!! note "Other maps"
     The option `map = :conformal` chooses the conformal map, an older map kept in the code for comparison. It

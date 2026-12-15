@@ -52,7 +52,9 @@ Discretization of the inside of the closed curve `γ`, the image of the unit dis
 ``z = F(ζ)`` with ``F(e^{it}) = γ(t)``.
 
 # Arguments
-- `γ` : the curve, sampled at equispaced parameter values ``t``, counterclockwise
+- `γ` : the curve, counterclockwise: either samples at the equispaced parameter values ``t_j = 2πj/N``,
+  ``j = 0, …, N-1`` (a repeated endpoint ``γ(2π) = γ(0)`` is dropped, with a warning), or a ``2π``-periodic
+  function ``t ↦ γ(t)``, sampled at as many points as its Fourier coefficients need (see `boundary_samples`)
 - `Mℓ` : maximum radial degree
 - `Mₘ` : maximum azimuthal order
 
@@ -73,6 +75,7 @@ inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and us
     dense (moderate `M` only). For ellipses, use `ellipse`.
 """
 function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow)
+  γ = boundary_samples(γ)
   if map === :harmonic
     @warn "map = :harmonic is deprecated and has been removed: using the Winslow map (map = :winslow)" maxlog=1
     map = :winslow
@@ -83,6 +86,39 @@ function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow)
 end
 
 domain(γ, M::Int; map::Symbol=:winslow) = domain(γ, M, M; map=map)
+
+"""
+    boundary_samples(γ; tol=1e-14, nmax=8192) -> Vector{ComplexF64}
+
+Samples of the closed curve `γ` at the equispaced parameter values ``t_j = 2πj/N``, ``j = 0, …, N-1``, as `domain`
+and `winslowmap` take them. A vector of samples is returned as is, except that a last sample equal to the first (as
+from `range(0, 2π, N)`) is dropped, with a warning. A function ``t ↦ γ(t)`` (``2π``-periodic) is sampled at
+``N = 64, 128, …`` points until its Fourier coefficients in the top quarter of the frequencies are below `tol` times
+the largest, up to `nmax` points.
+"""
+function boundary_samples(γ::AbstractArray; tol=1e-14, nmax=8192)
+  γ = vec(ComplexF64.(γ))
+  if length(γ) > 2 && abs(γ[end] - γ[1]) <= 1e-10 * maximum(abs, γ .- γ[1])
+    @warn "the last sample of γ repeats the first: dropping it (sample γ at t = 2πj/N, j = 0, …, N-1, without t = 2π)"
+    γ = γ[1 : end - 1]
+  end
+  return γ
+end
+
+function boundary_samples(γ::Function; tol=1e-14, nmax=8192)
+  N = 64
+  while true
+    g = ComplexF64.(γ.(2π .* (0 : N - 1) ./ N))
+    ĝ = abs.(fft(g))
+    k = abs.(round.(Int, fftfreq(N, N)))
+    maximum(ĝ[k .>= N ÷ 4]) <= tol * maximum(ĝ) && return g
+    if 2N > nmax
+      @warn "boundary_samples: γ is not resolved by $N samples (tol = $tol)"
+      return g
+    end
+    N *= 2
+  end
+end
 
 function _conformal_domain(γ, Mℓ, Mₘ)
 
