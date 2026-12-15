@@ -8,6 +8,7 @@
     - Probably I need an operator is able to save the sum of this operators
 
 # Specialize Disk type
+    - Breaking change for many functions. Proceed with caution
     - Disk type should save enough information to do the psh/ipsh transform and some information of the discretization
     - Right now it saves too much information for stuff that should be in their own operators
     - It should have a flag to use custom spherical transforms

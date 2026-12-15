@@ -71,4 +71,6 @@ export DiskFunction, DiskFunction!, add!, sub!, evaluate
 include("EllipticSolver/EllipticSolution.jl")
 export EllipticSolution
 
+include("TriangularOperators/TriangularOperators.jl")
+
 end
