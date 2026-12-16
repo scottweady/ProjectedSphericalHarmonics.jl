@@ -242,6 +242,20 @@ let t = 2π .* (0 : 255) ./ 256
   check("  hermitian suspension of two pinwheels vs default: ", relerr(reduce(vcat, Uh), reduce(vcat, U)), 1e-4)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, hermitian=true)
 
+  # operators = :laplace: K̂_S alone, the same as built with K̂_G, in both forms. The dumbbell has |μ| close to 1, so
+  # its lines take long recurrences (and some the pair-by-pair path)
+  dumbbell(s) = 2cos(s) + im * sin(s) * (0.05 + 3cos(s)^6)
+  for (name, γ) in (("pinwheel", pinwheel), ("dumbbell", dumbbell))
+    Ωa, Ωl = domain(γ.(t), 20), domain(γ.(t), 20; operators=:laplace)
+    check("  operators = :laplace, $name K̂_S vs :all: ", relerr(Ωl.K̂_S, Ωa.K̂_S), 1e-14)
+    @test Ωl.K̂_G === nothing && Ωl.K_G === nothing
+    Ha, Hl = domain(γ.(t), 20; hermitian=true), domain(γ.(t), 20; hermitian=true, operators=:laplace)
+    check("  operators = :laplace, $name hermitian K̂_S vs :all: ", relerr(Matrix(Hl.K̂_S), Matrix(Ha.K̂_S)), 1e-14)
+    check("  operators = :laplace, $name capacitance, hermitian vs default: ", abs(cap(Hl) / cap(Ωl) - 1), 1e-6)
+  end
+  @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)
+  @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, operators=:laplace)
+
   # The curve as a function, or with its endpoint repeated: the same samples as γ(t), t = 2πj/N
   star(s) = (1 + 0.2cos(5s)) * cis(s)
   g = PSH.boundary_samples(star)

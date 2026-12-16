@@ -171,11 +171,12 @@ _has_hypersingular(::MappedKernels) = false
 # Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written). The sums
 # over k stop at |k| ≤ Kₚ + 1 with |μ|^Kₚ below rounding, and only the H they use are evaluated. The targets of one
 # angle θⱼ (a radial line) are taken together, with the Kₚ and κ of the largest |μ| on the line, so that the
-# recurrences and the sums run over the radius (vectorized). The recurrence loses digits as |μ| → 1 (2e-14 at
-# |μ| = 0.8, κ = 200; 4e-12 at 0.9), so a line with κ > _KAPPA_LINE is summed pair by pair, with the H of the pairs
-# with κ > 2_NPOW from their Chebyshev series
-const _KAPPA_LINE = 200
-function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws, R::_RingTable)
+# recurrences and the sums run over the radius (vectorized). The recurrence run from N (Miller's algorithm) is accurate
+# for |μ| close to 1 (1e-13 at |μ| = 0.95–0.98), so a line is summed pair by pair (with the H of the pairs with
+# κ > 2_NPOW from their Chebyshev series) only where N exceeds the length of its table, _NREC. With Val(false), only
+# K_S is computed on the lines summed by the recurrence (g11, g12, g22 are then scratch)
+function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws, R::_RingTable,
+                         ::Val{stokes}=Val(true)) where stokes
   lw, mws = ws[6], ws[5]
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
   η = G.ζ[q]
@@ -201,8 +202,10 @@ function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws, R::_Rin
       L = log(smax)
       Kₚ, κ = min(K, ceil(Int, _LOG2_KEEP / L)), ceil(Int, _LOG2_REC / L) + 2
     end
-    if κ <= _KAPPA_LINE
-      _kernel_line!(kS, g11, g12, g22, G, R, lw, j, Δ, J, Kₚ, κ)
+    nmax = min(K + 1, Kₚ + 3)
+    if max(nmax + 2, cld(κ + nmax, 2) + 4) <= _NREC      # the recurrence's table is long enough
+      stokes ? _kernel_line!(kS, g11, g12, g22, G, R, lw, j, Δ, J, Kₚ, κ) :
+               _kernel_line_S!(kS, G, R, lw, j, Δ, J, Kₚ, κ)
     else
       _kernel_line_pairs!(kS, g11, g12, g22, G, R, ws, j, Δ, J)
     end
@@ -347,6 +350,96 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
       g11[p] = 1.5 * s₀ + (e + ē) / 4
       g22[p] = 1.5 * s₀ - (e + ē) / 4
       g12[p] = (e - ē) * (-im / 4)
+    end
+  end
+end
+
+# The single layer alone on line j: the H⁰ recurrence and the sum s₀ of `_kernel_line!` (the same operations, so the
+# same K_S), without H⁺, H⁻ and the sums of K_G
+function _kernel_line_S!(kS, G::MappedKernels, T::_RingTable, lw::_LineWork, j, Δ, J, Kₚ, κ)
+  Nr, K = G.Nr, G.K
+  s, μr, μi = lw.s, lw.μr, lw.μi
+  W⁰, Πr, Πi = lw.W⁰, lw.Πr, lw.Πi
+  rec, sums = lw.rec, lw.sums
+  n = min(K, Kₚ + 2)
+  nmax = min(K + 1, Kₚ + 3)
+  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  R = _RECIP
+  @inbounds begin
+    for i = 1 : Nr
+      rec[i, 1], rec[i, 2] = 1.0, 0.0
+    end
+    for m = N : -1 : 1
+      r₀ = R[m, 1]
+      @simd ivdep for i = 1 : Nr
+        sᵢ = s[i]
+        x = ((m * (1 + sᵢ)) * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
+        rec[i, 2] = rec[i, 1]; rec[i, 1] = x
+      end
+      if m - 1 <= nmax
+        @simd ivdep for i = 1 : Nr
+          W⁰[i, m] = rec[i, 1]
+        end
+      end
+    end
+    if κ <= 2_NPOW
+      Jₛ = min(_NPOW, cld(κ, 2) + 1)
+      A, _ = _H0COEF
+      @simd ivdep for i = 1 : Nr
+        h0 = 0.0
+        for t = Jₛ : -1 : 0
+          h0 = muladd(h0, s[i], A[t + 1])
+        end
+        rec[i, 1] = h0 / W⁰[i, 1]
+      end
+    else
+      cheb, d = G.cheb, size(G.cheb, 2)
+      for i = 1 : Nr
+        rec[i, 1] = _chebval(cheb, 1, d, 2s[i] / G.smax - 1) / W⁰[i, 1]
+      end
+    end
+    for t = 1 : n + 1
+      @simd ivdep for i = 1 : Nr
+        W⁰[i, t] *= rec[i, 1]
+      end
+    end
+
+    kk = min(K, Kₚ + 1)
+    @simd ivdep for i = 1 : Nr
+      Πr[i, 1], Πi[i, 1] = 1.0, 0.0
+    end
+    for t = 2 : kk + 1
+      @simd ivdep for i = 1 : Nr
+        Πr[i, t] = Πr[i, t - 1] * μr[i] - Πi[i, t - 1] * μi[i]
+        Πi[i, t] = Πr[i, t - 1] * μi[i] + Πi[i, t - 1] * μr[i]
+      end
+    end
+
+    Cr, Ci = T.Cr, T.Ci
+    pr, pi = reim(G.phases[K + 1, j])
+    @simd ivdep for i = 1 : Nr
+      cr, ci = Cr[i, K + 1, Δ], Ci[i, K + 1, Δ]
+      sums[i, 1] = W⁰[i, 1] * (pr * cr - pi * ci)
+      sums[i, 2] = W⁰[i, 1] * (pr * ci + pi * cr)
+    end
+    for k = 1 : kk
+      mr, mi = reim(G.phases[K + 1 - k, j])
+      qr, qi = reim(G.phases[K + 1 + k, j])
+      @simd ivdep for i = 1 : Nr
+        c₋r, c₋i = Cr[i, K + 1 - k, Δ], Ci[i, K + 1 - k, Δ]
+        c₊r, c₊i = Cr[i, K + 1 + k, Δ], Ci[i, K + 1 + k, Δ]
+        a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
+        a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
+        h⁰ = W⁰[i, k + 1]
+        αr, αi = h⁰ * Πr[i, k + 1], h⁰ * Πi[i, k + 1]
+        sums[i, 1] += (αr * a₋r - αi * a₋i) + (αr * a₊r + αi * a₊i)
+        sums[i, 2] += (αr * a₋i + αi * a₋r) + (αr * a₊i - αi * a₊r)
+      end
+    end
+
+    for i = 1 : Nr
+      p = i + (j - 1) * Nr
+      kS[p] = (J / sqrt(abs2(lw.P[i]))) * complex(sums[i, 1], sums[i, 2])
     end
   end
 end

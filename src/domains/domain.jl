@@ -81,6 +81,10 @@ take the memory of the operator alone (`K̂_G` is one ``2n × 2n`` array, its bl
 coefficients of the new unknown, `psh(σ .* Ω.weight, Ω)` with `Ω.weight` ``= wJ``. The results agree with the default
 form to discretization accuracy.
 
+`operators = :laplace` builds the single-layer operator `K̂_S` alone (Winslow map only), for Laplace problems: the
+Stokes operator `K̂_G` (and with it `𝒮_st`, `𝒮_st⁻¹` and the suspensions) is not built, which saves its time and its
+memory, four times that of `K̂_S`. `Ω.K̂_G` and `Ω.K_G` are then `nothing`.
+
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
 
@@ -92,19 +96,22 @@ inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and us
     Mapped domains are experimental: their accuracy and interface may change. The operators are
     dense (moderate `M` only). For ellipses, use `ellipse`.
 """
-function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=false)
+function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=false, operators::Symbol=:all)
+  operators ∈ (:all, :laplace) || throw(ArgumentError("operators must be :all or :laplace, not :$operators"))
   γ = boundary_samples(γ)
   if map === :harmonic
     @warn "map = :harmonic is deprecated and has been removed: using the Winslow map (map = :winslow)" maxlog=1
     map = :winslow
   end
-  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ; hermitian=hermitian)
+  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ; hermitian=hermitian, stokes=operators === :all)
   hermitian && throw(ArgumentError("hermitian = true needs the Winslow map (map = :winslow)"))
+  operators === :all || throw(ArgumentError("operators = :$operators needs the Winslow map (map = :winslow)"))
   map === :conformal && return _conformal_domain(γ, Mℓ, Mₘ)
   throw(ArgumentError("map must be :winslow or :conformal, not :$map"))
 end
 
-domain(γ, M::Int; map::Symbol=:winslow, hermitian::Bool=false) = domain(γ, M, M; map=map, hermitian=hermitian)
+domain(γ, M::Int; map::Symbol=:winslow, hermitian::Bool=false, operators::Symbol=:all) =
+  domain(γ, M, M; map=map, hermitian=hermitian, operators=operators)
 
 """
     boundary_samples(γ; tol=1e-14, nmax=8192) -> Vector{ComplexF64}
@@ -163,7 +170,7 @@ function _conformal_domain(γ, Mℓ, Mₘ)
 
 end
 
-function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false)
+function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true)
 
   F = winslowmap(γ)
   D = disk(Mℓ, Mₘ)
@@ -184,14 +191,20 @@ function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false)
   df(x) = (∂(F, x), ∂̄(F, x))
   if !hermitian
     G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
-    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
-    return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing)
+    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[]; stokes=stokes)
+    return Domain(D, F, df, z, dz, G, [], stokes ? G : nothing, K̂_S, [], K̂_G, nothing)
   end
 
   # The unknown wσJ: the kernels without the Jacobian of the source, and the blocks of K̂_G assembled into one array (its
   # upper triangle: the lower-left block is not written)
   G = MappedKernels(D, dd, ones(length(J)), Y, dw, even; name="Winslow map")
   n = length(even)
+  if !stokes
+    AS = zeros(ComplexF64, n, n)
+    _domain_operators(G, Y, dw, even, Int[]; out=(AS,), stokes=false)
+    return Domain(D, F, df, z, dz, G, [], nothing, _HermitianOperator(AS), [], nothing, nothing,
+                  (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)
+  end
   AS, AG = zeros(ComplexF64, n, n), zeros(ComplexF64, 2n, 2n)
   _domain_operators(G, Y, dw, even, Int[];
                     out=(AS, view(AG, 1 : n, 1 : n), view(AG, 1 : n, n + 1 : 2n), view(AG, n + 1 : 2n, n + 1 : 2n)))

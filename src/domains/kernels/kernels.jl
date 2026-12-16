@@ -196,8 +196,9 @@ const _RING_BATCH = 8
 # forming the grid operators. The sources are taken one ring i′ at a time: the columns of the ring are generated,
 # transformed and projected (rows of P K), and every `_RING_BATCH` rings the rows are transformed in the source angle
 # and added to the result, K̂[:, p′] += Σᵢ′ (P K)^[:, nm(p′), i′] Y[i′, p′]. The memory is that of the result and
-# O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole
-function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing)
+# O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole. With stokes = false (mapped kernels only), only
+# K̂_S is made: the kernels of K_G are not summed, and their rows are neither kept nor transformed
+function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true)
 
   Nr, _, Nθ = size(Y)
   hyper = _has_hypersingular(G)
@@ -211,41 +212,46 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing)
   cₑ, cₒ = _real_blocks(_order_blocks(Yₑ, nmₑ, false)), _real_blocks(_order_blocks(Yₒ, nmₒ, false))
 
   # The results, or the zeroed arrays given in `out` (views with unit stride down the columns, such as blocks of one
-  # array)
-  K̂S, K̂11, K̂12, K̂22 = out === nothing ? Tuple(zeros(ComplexF64, nₑ, nₑ) for _ = 1 : 4) : out
+  # array): K̂_S and the blocks (1, 1), (1, 2), (2, 2) of K̂_G, or K̂_S alone without stokes
+  nK = stokes ? 4 : 1
+  K̂e = out === nothing ? [zeros(ComplexF64, nₑ, nₑ) for _ = 1 : nK] : collect(out)
+  length(K̂e) == nK || throw(ArgumentError("out must hold $nK arrays"))
   K̂N = zeros(ComplexF64, nₒ, nₒ)
 
-  # X[p, j′, s]: row p of P K for the source (i′, j′) of the ring s of the batch
+  # X[p, j′, s]: row p of P K for the source (i′, j′) of the ring s of the batch, for each operator of K̂e
   B = min(_RING_BATCH, Nr)
-  XS, X11, X12, X22 = (zeros(ComplexF64, nₑ, Nθ, B) for _ = 1 : 4)
+  Xe = [zeros(ComplexF64, nₑ, Nθ, B) for _ = 1 : nK]
   XN = zeros(ComplexF64, nₒ, Nθ, B)
   flags = FFTW.ESTIMATE | FFTW.UNALIGNED
-  fftₑ = _source_fft(XS, flags)
+  fftₑ = _source_fft(Xe[1], flags)
   fftₒ = hyper ? _source_fft(XN, flags) : nothing
 
   # Per chunk of columns of a ring: the workspace of the kernel and the columns, transformed by one FFT
   chunks = _ring_chunks(Nθ)
   nb = length(chunks[1])
   plan = plan_fft!(zeros(ComplexF64, Nr, Nθ, nb), 2; flags=flags)
-  bufs = [(_workspace(G), (zeros(ComplexF64, Nr, Nθ, nb) for _ = 1 : 4)..., zeros(ComplexF64, Nr, Nθ, hyper ? nb : 1),
-           zeros(ComplexF64, Nr, Nθ)) for _ in chunks]
+  # (without stokes, the columns of K_G go to one scratch column bG)
+  bufs = [(_workspace(G), [zeros(ComplexF64, Nr, Nθ, nb) for _ = 1 : nK], zeros(ComplexF64, Nr, Nθ, hyper ? nb : 1),
+           zeros(ComplexF64, Nr, Nθ), zeros(ComplexF64, Nr, Nθ)) for _ in chunks]
   R = _ring_table(G)
 
-  pairs = hyper ? ((XS, K̂S, cₑ), (X11, K̂11, cₑ), (X12, K̂12, cₑ), (X22, K̂22, cₑ), (XN, K̂N, cₒ)) :
-                  ((XS, K̂S, cₑ), (X11, K̂11, cₑ), (X12, K̂12, cₑ), (X22, K̂22, cₑ))
+  pairs = [[(Xe[t], K̂e[t], cₑ) for t = 1 : nK]; hyper ? [(XN, K̂N, cₒ)] : []]
   for rings in Iterators.partition(1 : Nr, B)
     for (s, i′) in enumerate(rings)
       _ring_table!(R, G, i′)
       Threads.@threads for c in eachindex(chunks)
-        ws, US, U11, U12, U22, UN, bN = bufs[c]
+        ws, Ue, UN, bN, bG = bufs[c]
         for js in Iterators.partition(chunks[c], nb)
           for (b, j′) in enumerate(js)
             q = i′ + (j′ - 1) * Nr
-            _kernel_column!(view(US, :, :, b), hyper ? view(UN, :, :, b) : bN, view(U11, :, :, b),
-                            view(U12, :, :, b), view(U22, :, :, b), G, q, ws, R)
+            if stokes
+              _kernel_column!(view(Ue[1], :, :, b), hyper ? view(UN, :, :, b) : bN, view(Ue[2], :, :, b),
+                              view(Ue[3], :, :, b), view(Ue[4], :, :, b), G, q, ws, R)
+            else
+              _kernel_column!(view(Ue[1], :, :, b), bN, bG, bG, bG, G, q, ws, R, Val(false))
+            end
           end
-          cols = (s - 1) * Nθ .+ js
-          for (U, X) in ((US, XS), (U11, X11), (U12, X12), (U22, X22))
+          for (U, X) in zip(Ue, Xe)
             plan * U
             _project_rows!(X, s, js, U, rₑ)
           end
@@ -266,9 +272,10 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing)
 
   # With `out`, the results are in its arrays (gathering views into K̂_G below would copy them)
   out === nothing || return nothing
+  stokes || return K̂e[1], [], nothing
   K̂_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
-  K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = K̂11, K̂12, K̂22
+  K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = K̂e[2], K̂e[3], K̂e[4]
   K̂_G[2, 1] = K̂_G[1, 2]
-  return K̂S, (hyper ? K̂N : []), K̂_G
+  return K̂e[1], (hyper ? K̂N : []), K̂_G
 
 end

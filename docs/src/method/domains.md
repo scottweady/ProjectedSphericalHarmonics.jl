@@ -155,3 +155,8 @@ the density itself is somewhat less accurate pointwise at low ``M`` (2% against 
 ``M = 24``), as ``w\sigma J`` carries the variation of ``J``. At ``M = 100`` (a three-lobed star, laptop) a domain
 with both operators factored keeps 2.0 GiB against 3.6 GiB, the first Laplace and Stokes solves take 10 s against 19 s,
 and the peak memory is 3.9 GiB against 6.8 GiB.
+
+**Laplace only.** `domain(γ, M; operators=:laplace)` builds `K̂_S` alone, for Laplace problems: the kernels of
+`K̂_G` are not summed and its rows are not transformed, and `K̂_G`, four times the size of `K̂_S`, is not kept.
+`Ω.K̂_G` and `Ω.K_G` are then `nothing`, and the Stokes operators and suspensions are not available. It combines with
+`hermitian=true`.
