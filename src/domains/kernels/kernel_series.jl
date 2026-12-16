@@ -119,6 +119,15 @@ end
   return h0, h1
 end
 
+# The normalizing factors c₊, c₋ of H⁺, H⁻ (H⁺ₙ = c₊ w⁺ₙ, H⁻ₙ = c₋ w⁻ₙ for the unnormalized w of the recurrence), from
+# that of H⁰ (c₀), through the identities
+#   H⁺₀ + H⁺₁ = H⁰₁ + s H⁰₂,   H⁻₁ + s H⁻₂ = H⁰₀ + H⁰₁
+# (from (1 + μ̄ e^{2iϕ}) g₊ = (e^{2iϕ} + μ) g₀). Normalizing by H⁺₀ = H⁻₀ = (2/π)(2E(s) - K(s)) instead loses digits near
+# its zero, s ≈ 0.83 (|μ| ≈ 0.91): w⁺₀ carries an error of about eps |w⁺₁|, 8e-13 relative there against 8e-15 here.
+# The sums above do not vanish (H⁰ₙ alternate in sign, and |H⁰ₙ| > s|H⁰ₙ₊₁|)
+@inline _plus_minus_scale(c₀, s, w⁰₀, w⁰₁, w⁰₂, w⁺₀, w⁺₁, w⁻₁, w⁻₂) =
+  (c₀ * (w⁰₁ + s * w⁰₂) / (w⁺₀ + w⁺₁), c₀ * (w⁰₀ + w⁰₁) / (w⁻₁ + s * w⁻₂))
+
 # 1/(p - n + 1) for the three families (p = -1/2, -3/2, 1/2), n = 1 … _NREC
 const _NREC = 1024
 const _RECIP = [1 / (p - n + 1) for n = 1 : _NREC, p in (-0.5, -1.5, 0.5)]
@@ -145,8 +154,9 @@ const _RECIP = [1 / (p - n + 1) for n = 1 : _NREC, p in (-0.5, -1.5, 0.5)]
     y₂, y₁ = y₁, y
     z₂, z₁ = z₁, z
   end
-  h0, h1 = _harmonic_H0(s, min(_NPOW, cld(κ, 2) + 1))
-  c₀, c₊, c₋ = h0 / w[1], h1 / w[N + 1], h1 / w[2N + 1]
+  h0, _ = _harmonic_H0(s, min(_NPOW, cld(κ, 2) + 1))
+  c₀ = h0 / w[1]
+  c₊, c₋ = _plus_minus_scale(c₀, s, w[1], w[2], w[3], w[N + 1], w[N + 2], w[2N + 2], w[2N + 3])
   @inbounds for i = 0 : n
     H[i + 1] = c₀ * w[i + 1]                     # H⁰ᵢ
   end
