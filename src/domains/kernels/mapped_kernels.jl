@@ -246,27 +246,28 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
         end
       end
     end
-    # Normalized by H₀ (H⁰₀, and H⁺₀ = H⁻₀) from its power series, or, where that converges too slowly (|μ|^κ is
-    # below rounding only for κ > 2_NPOW), from its Chebyshev series
+    # Normalized by H⁰₀ from its power series, or, where that converges too slowly (|μ|^κ is below rounding only for
+    # κ > 2_NPOW), from its Chebyshev series. H⁺ and H⁻ are normalized through H⁰ (`_plus_minus_scale`), not by
+    # H⁺₀ = H⁻₀, which vanishes near |μ| = 0.91
     if κ <= 2_NPOW
       Jₛ = min(_NPOW, cld(κ, 2) + 1)
-      A, B = _H0COEF
+      A, _ = _H0COEF
       @simd ivdep for i = 1 : Nr
-        h0 = h1 = 0.0
+        h0 = 0.0
         for t = Jₛ : -1 : 0
           h0 = muladd(h0, s[i], A[t + 1])
-          h1 = muladd(h1, s[i], B[t + 1])
         end
-        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+        rec[i, 1] = h0 / W⁰[i, 1]
       end
     else
       cheb, d = G.cheb, size(G.cheb, 2)
       for i = 1 : Nr
-        x = 2s[i] / G.smax - 1
-        h0 = _chebval(cheb, 1, d, x)
-        h1 = _chebval(cheb, K + 2, d, x)
-        rec[i, 1], rec[i, 3], rec[i, 5] = h0 / W⁰[i, 1], h1 / W⁺[i, 1], h1 / W⁻[i, 1]
+        rec[i, 1] = _chebval(cheb, 1, d, 2s[i] / G.smax - 1) / W⁰[i, 1]
       end
+    end
+    @simd ivdep for i = 1 : Nr
+      rec[i, 3], rec[i, 5] = _plus_minus_scale(rec[i, 1], s[i], W⁰[i, 1], W⁰[i, 2], W⁰[i, 3],
+                                               W⁺[i, 1], W⁺[i, 2], W⁻[i, 2], W⁻[i, 3])
     end
     for t = 1 : n + 1
       @simd ivdep for i = 1 : Nr

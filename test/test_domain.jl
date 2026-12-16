@@ -253,6 +253,18 @@ let t = 2π .* (0 : 255) ./ 256
     check("  operators = :laplace, $name hermitian K̂_S vs :all: ", relerr(Matrix(Hl.K̂_S), Matrix(Ha.K̂_S)), 1e-14)
     check("  operators = :laplace, $name capacitance, hermitian vs default: ", abs(cap(Hl) / cap(Ωl) - 1), 1e-6)
   end
+  # The normalization of H⁺, H⁻ through H⁰: from the H scaled by 1/a, 1/b, 1/c (as the recurrence gives them), the
+  # scales b and c, also at the zero of H⁺₀ (s ≈ 0.83)
+  let K = 8
+    err = 0.0
+    for s in (0.0, 0.3, 0.69, 0.8, 0.83, 0.9), (a, b, c) in ((1.0, 1.0, 1.0), (3.0, -2.0, 0.5))
+      H = PSH._harmonic_H(K, s)
+      c₊, c₋ = PSH._plus_minus_scale(a, s, H[1] / a, H[2] / a, H[3] / a, H[K + 2] / b, H[K + 3] / b,
+                                     H[2K + 2] / c, H[2K + 3] / c)
+      err = max(err, abs(c₊ / b - 1), abs(c₋ / c - 1))
+    end
+    check("  H⁺, H⁻ normalized through H⁰: ", err, 1e-13)
+  end
   @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, operators=:laplace)
 
