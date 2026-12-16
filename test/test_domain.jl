@@ -288,6 +288,14 @@ let t = 2π .* (0 : 255) ./ 256
     check("  pair kernel in Float32x2, $name K̂_S, K̂_G vs default: ",
           max(relerr(Ω₃.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₃.K̂_G), blk(Ω₀.K̂_G))), 1e-12)
   end
+  # the transforms on the device (`_domain_operators_device`, used on GPUs), here on the CPU backend
+  let γ = PSH.boundary_samples(dumbbell.(t)), Ω₀ = domain(γ, 16)
+    for (T, tol) in ((Float64, 1e-12), (Float32, 2e-6))
+      Ω = PSH._winslow_domain(γ, 16, 16; pairs=(T, PSH.KA.CPU()), transforms=:device)
+      check("  device transforms in $T (CPU backend), dumbbell K̂_S, K̂_G vs default: ",
+            max(relerr(Ω.K̂_S, Ω₀.K̂_S), relerr(blk(Ω.K̂_G), blk(Ω₀.K̂_G))), tol)
+    end
+  end
   @test_throws ArgumentError domain(pinwheel.(t), 8; precision=Float16)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, precision=Float32)
   @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)

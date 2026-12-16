@@ -20,6 +20,7 @@
 
 using KernelAbstractions
 const KA = KernelAbstractions
+import FFTL
 
 # The leading part of x, in a hardware type (for the decisions above); x in Float64 on the host. For a double-word type
 # of Float32 (hi + lo), Float32(x) is hi and x - hi is lo
@@ -174,8 +175,10 @@ end
   end
 end
 
-# The columns of a ring by `_pair_kernel!` in type T on `backend`, copied into the host arrays U (Nr × Nθ × Nθ,
-# ComplexF64, the column of the source (i′, j′) in U[:, :, j′]): the point data and buffers on the device, made once
+# The columns of a ring by `_pair_kernel!` in type T on `backend`, in Ud on the device (Nr × Nθ × Nθ, the column of the
+# source (i′, j′) in Ud[:, :, j′]). With `transforms = :device` the transforms follow on the device
+# (`_domain_operators_device`); with `:host`, the columns are copied to U on the host (ComplexF64) for the transforms of
+# `_domain_operators`. The point data and buffers are made once
 _pairs_dev(backend, x) = (y = KA.allocate(backend, eltype(x), size(x)); copyto!(y, x); y)
 _two_float(T, x) = (hi = Complex{T}.(x); (hi, Complex{T}.(x .- _c64.(hi))))
 
@@ -185,13 +188,16 @@ struct _PairColumns{T, L, B, P, D}
   C::D                                          # the ring table C[i, k + K + 1, Δ], Complex{T}, on the device
   Ch::Array{Complex{T}, 3}
   Ud::Vector{D}                                 # the columns on the device (K_S, then K_G[1, 1], [1, 2], [2, 2])
-  Uh::Array{Complex{T}, 3}                      # one column block on the host, in T
-  U::Vector{Array{ComplexF64, 3}}
+  Uh::Array{Complex{T}, 3}                      # one column block on the host, in T (:host only)
+  U::Vector{Array{ComplexF64, 3}}               # the columns on the host (:host only)
   cut::NTuple{2, L}
   stokes::Bool
+  device::Bool                                  # transforms = :device
 end
 
-function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=true) where T
+function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=true, transforms=:device) where T
+  transforms ∈ (:device, :host) || throw(ArgumentError("transforms must be :device or :host, not :$transforms"))
+  device = transforms === :device
   dd = G.map
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
   L = _leadtype(T)
@@ -199,15 +205,18 @@ function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=t
   (zh, zl), (hh, hl), (gh, gl) = _two_float(T, dd.z), _two_float(T, dd.h), _two_float(T, dd.g)
   pts = dev.((zh, zl, hh, hl, gh, gl, Complex{T}.(dd.a), Complex{T}.(dd.c), Complex{T}.(G.ζ), T.(G.J),
               Complex{T}.(G.phases[K + 2, :])))
-  nU = stokes ? 4 : 1
-  Ud = [KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ) for _ = 1 : 4]  # (all four are arguments of the kernel)
+  nU = device ? 0 : stokes ? 4 : 1
+  # (all four are arguments of the kernel; without stokes the last three are not written, and one array serves)
+  Ud = stokes ? [KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ) for _ = 1 : 4] :
+       (U₁ = KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ); U₀ = KA.allocate(backend, Complex{T}, 1, 1, 1); [U₁, U₀, U₀, U₀])
   return _PairColumns{T, L, typeof(backend), typeof(pts), typeof(Ud[1])}(backend, pts,
     KA.allocate(backend, Complex{T}, Nr, 2K + 1, Nθ), zeros(Complex{T}, Nr, 2K + 1, Nθ), Ud,
-    zeros(Complex{T}, Nr, Nθ, Nθ), [zeros(ComplexF64, Nr, Nθ, Nθ) for _ = 1 : nU], L.(dd.cut), stokes)
+    zeros(Complex{T}, device ? (0, 0, 0) : (Nr, Nθ, Nθ)), [zeros(ComplexF64, Nr, Nθ, Nθ) for _ = 1 : nU], L.(dd.cut),
+    stokes, device)
 end
 
-# The columns of ring i′ into W.U, from its table R (`_ring_table!`)
-function _ring_columns!(W::_PairColumns{T, L}, G::MappedKernels, R::_RingTable, i′) where {T, L}
+# The columns of ring i′ into W.Ud (on the device, not waited for), from its table R (`_ring_table!`)
+function _ring_kernel!(W::_PairColumns{T, L}, G::MappedKernels, R::_RingTable, i′) where {T, L}
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
   R.ring[] == i′ || error("the ring table is for ring $(R.ring[]), not $i′")
   @inbounds for Δ = 1 : Nθ, k = 1 : 2K + 1, i = 1 : Nr
@@ -217,6 +226,13 @@ function _ring_columns!(W::_PairColumns{T, L}, G::MappedKernels, R::_RingTable, 
   LK, LR = _pair_cutoffs(T)
   _pair_kernel!(W.backend)(W.Ud..., W.pts..., W.C, Int32(i′), Int32(Nr), Int32(Nθ), Int32(K), W.cut..., L(LK), L(LR),
                            W.stokes; ndrange=(Nr, Nθ, Nθ))
+  return W
+end
+
+# The same, and the columns copied to W.U on the host (ComplexF64)
+function _ring_columns!(W::_PairColumns, G::MappedKernels, R::_RingTable, i′)
+  W.device && throw(ArgumentError("the columns of a _PairColumns with transforms = :device stay on the device"))
+  _ring_kernel!(W, G, R, i′)
   KA.synchronize(W.backend)
   for t in eachindex(W.U)
     copyto!(W.Uh, W.Ud[t])
@@ -225,6 +241,91 @@ function _ring_columns!(W::_PairColumns{T, L}, G::MappedKernels, R::_RingTable, 
   return W
 end
 
-# The `columns` of `_domain_operators` for (precision, backend), or nothing
-_pair_columns(G, ::Nothing, stokes) = nothing
-_pair_columns(G, (T, backend), stokes) = _PairColumns(G, T, backend; stokes=stokes)
+# The `columns` of `_domain_operators` for (precision, backend), or nothing. The transforms go to the device on a GPU,
+# and stay on the host (threaded, Float64) on the CPU backend, unless `transforms` says otherwise
+_pair_columns(G, ::Nothing, stokes, transforms=nothing) = nothing
+_pair_columns(G, (T, backend), stokes, transforms=nothing) =
+  _PairColumns(G, T, backend; stokes=stokes, transforms=something(transforms, backend isa KA.CPU ? :host : :device))
+
+# ---- The operators with the transforms on the device ---------------------------------------------------------------
+# `_domain_operators` with every step after the ring tables on the device, in the type T of W: per ring, the columns
+# (`_ring_kernel!`), their FFT in θ (FFTL) and their projection on the radial basis (`_project_rows_kernel!`), the rows
+# X[p, j′, s] of P K; every `_RING_BATCH` rings, the inverse FFT of the rows in the source angle (FFTL) and their sum
+# into K̂ with the radial basis at the rings (`_accumulate_kernel!`). K̂ is accumulated on the device, in T, and
+# copied to the host (ComplexF64) at the end. The products are KernelAbstractions kernels, so that they run in any
+# T (a double-word type has no BLAS)
+
+# X[p, j′, s] = Σᵢ U[i, nm(p), j′] Bt[p, i], with Bt[p, i] = Y[i, p] dw[i] (real)
+@kernel inbounds=true function _project_rows_kernel!(X, @Const(U), @Const(Bt), @Const(nmp), s::Int32, Nr::Int32)
+  p, j′ = @index(Global, NTuple)
+  nm = nmp[p]
+  acc = zero(eltype(X))
+  for i = Int32(1) : Nr
+    acc += U[i, nm, j′] * Bt[p, i]
+  end
+  X[p, j′, s] = acc
+end
+
+# K[q, p′] += Σₛ X[q, nm(p′), s] Yc[rings[s], p′]
+@kernel inbounds=true function _accumulate_kernel!(K, @Const(X), @Const(Yc), @Const(nmp), @Const(rings), nr::Int32)
+  q, p′ = @index(Global, NTuple)
+  nm = nmp[p′]
+  acc = K[q, p′]
+  for s = Int32(1) : nr
+    acc += X[q, nm, s] * Yc[rings[s], p′]
+  end
+  K[q, p′] = acc
+end
+
+function _domain_operators_device(G::MappedKernels, Y, dw, even, W::_PairColumns{T}; out=nothing,
+                                  stokes::Bool=true) where T
+  W.stokes == stokes || throw(ArgumentError("the _PairColumns were made with stokes = $(W.stokes)"))
+  backend = W.backend
+  Nr, _, Nθ = size(Y)
+  Yₑ, nmₑ = _mode_basis(Y, even)
+  all(iszero ∘ imag, Yₑ) || throw(ArgumentError("the transforms on the device need a real radial basis"))
+  nₑ = length(even)
+  dev(x) = _pairs_dev(backend, x)
+  Bt = dev(T.(permutedims(real.(Yₑ) .* dw)))     # (nₑ, Nr): the rows of P (the basis is real: no conjugate)
+  Yc = dev(T.(real.(Yₑ)))                         # (Nr, nₑ): the columns of Q
+  nmp = dev(Int32.(nmₑ))
+  nK = stokes ? 4 : 1
+  Kd = [KA.zeros(backend, Complex{T}, nₑ, nₑ) for _ = 1 : nK]
+  B = min(_RING_BATCH, Nr)
+  Xd = [KA.zeros(backend, Complex{T}, nₑ, Nθ, B) for _ = 1 : nK]
+  ringsd = KA.allocate(backend, Int32, B)
+  pU = FFTL.plan_fft!(W.Ud[1], 2)
+  pX = FFTL.plan_bfft!(Xd[1], 2)
+  proj, accum = _project_rows_kernel!(backend), _accumulate_kernel!(backend)
+  R = _ring_table(G)
+  for rings in Iterators.partition(1 : Nr, B)
+    for (s, i′) in enumerate(rings)
+      _ring_table!(R, G, i′)
+      _ring_kernel!(W, G, R, i′)
+      for t = 1 : nK
+        pU * W.Ud[t]
+        proj(Xd[t], W.Ud[t], Bt, nmp, Int32(s), Int32(Nr); ndrange=(nₑ, Nθ))
+      end
+      KA.synchronize(backend)                     # (before the next ring's table is uploaded)
+    end
+    copyto!(ringsd, Int32[i <= length(rings) ? rings[i] : 1 for i = 1 : B])
+    for t = 1 : nK
+      pX * Xd[t]
+      accum(Kd[t], Xd[t], Yc, nmp, ringsd, Int32(length(rings)); ndrange=(nₑ, nₑ))
+    end
+  end
+  KA.synchronize(backend)
+
+  K̂e = out === nothing ? [zeros(ComplexF64, nₑ, nₑ) for _ = 1 : nK] : collect(out)
+  length(K̂e) == nK || throw(ArgumentError("out must hold $nK arrays"))
+  for t = 1 : nK
+    K̂e[t] .= _c64.(Array(Kd[t]))
+    Kd[t] = KA.zeros(backend, Complex{T}, 0, 0)  # (frees the device array before the next is copied)
+  end
+  out === nothing || return nothing
+  stokes || return K̂e[1], [], nothing
+  K̂_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
+  K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = K̂e[2], K̂e[3], K̂e[4]
+  K̂_G[2, 1] = K̂_G[1, 2]
+  return K̂e[1], [], K̂_G
+end

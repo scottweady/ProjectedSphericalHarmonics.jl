@@ -89,8 +89,10 @@ memory, four times that of `K̂_S`. `Ω.K̂_G` and `Ω.K_G` are then `nothing`.
 KernelAbstractions kernel per ring of sources (`_pair_kernel!`) in `precision` on `backend` (a KernelAbstractions
 backend: `KernelAbstractions.CPU()`, the default, or a GPU's, such as `Metal.MetalBackend()`). `precision` is `Float64`,
 `Float32`, or a double-word type of `Float32` such as MultiFloats' `Float32x2`, for near-`Float64` accuracy on a GPU
-without `Float64`. The transforms and the operators stay in `Float64` on the CPU. In `Float32` the operators are
-accurate to about 1e-7 (capacitances to about 1e-8), in `Float32x2` to about 1e-13.
+without `Float64`. On a GPU the transforms (FFTL) and the projections follow on the device, in `precision`, and the
+operators are copied to the host at the end; on the CPU backend they are made in `Float64` as by default. In `Float32`
+the operators are accurate to about 3e-7 on a GPU (1e-7 on the CPU) and capacitances to about 1e-6, in `Float32x2` to
+about 3e-14.
 
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
@@ -183,7 +185,7 @@ function _conformal_domain(γ, Mℓ, Mₘ)
 
 end
 
-function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=nothing)
+function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=nothing, transforms=nothing)
 
   F = winslowmap(γ)
   D = disk(Mℓ, Mₘ)
@@ -204,7 +206,7 @@ function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=not
   df(x) = (∂(F, x), ∂̄(F, x))
   if !hermitian
     G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
-    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[]; stokes=stokes, columns=_pair_columns(G, pairs, stokes))
+    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[]; stokes=stokes, columns=_pair_columns(G, pairs, stokes, transforms))
     return Domain(D, F, df, z, dz, G, [], stokes ? G : nothing, K̂_S, [], K̂_G, nothing)
   end
 
@@ -214,12 +216,12 @@ function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=not
   n = length(even)
   if !stokes
     AS = zeros(ComplexF64, n, n)
-    _domain_operators(G, Y, dw, even, Int[]; out=(AS,), stokes=false, columns=_pair_columns(G, pairs, false))
+    _domain_operators(G, Y, dw, even, Int[]; out=(AS,), stokes=false, columns=_pair_columns(G, pairs, false, transforms))
     return Domain(D, F, df, z, dz, G, [], nothing, _HermitianOperator(AS), [], nothing, nothing,
                   (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)
   end
   AS, AG = zeros(ComplexF64, n, n), zeros(ComplexF64, 2n, 2n)
-  _domain_operators(G, Y, dw, even, Int[]; columns=_pair_columns(G, pairs, true),
+  _domain_operators(G, Y, dw, even, Int[]; columns=_pair_columns(G, pairs, true, transforms),
                     out=(AS, view(AG, 1 : n, 1 : n), view(AG, 1 : n, n + 1 : 2n), view(AG, n + 1 : 2n, n + 1 : 2n)))
   K̂_S, K̂_G = _HermitianOperator(AS), _hermitian_blocks(_HermitianOperator(AG))
   return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing, (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)

@@ -201,6 +201,7 @@ const _RING_BATCH = 8
 # `_PairColumns`), the columns of each ring are made by `_pair_kernel!`, in its precision and on its device, in place
 # of `_kernel_column!`
 function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true, columns=nothing)
+  columns !== nothing && columns.device && return _domain_operators_device(G, Y, dw, even, columns; out, stokes)
 
   Nr, _, Nθ = size(Y)
   hyper = _has_hypersingular(G)
