@@ -12,9 +12,11 @@ What the method does not do, and where it needs care.
   ``M = 32``; strong spirals are good to about two digits at ``M = 16``.
 - The curve must be smooth and resolved by its samples.
 - `domain` builds dense matrices in coefficient space, of size about ``N/4`` (``N`` grid points): 10 MiB at
-  ``M = 24``, growing like ``M^4`` in memory and at most ``M^5`` in build time. The LU factorization made by the first
-  solve grows like ``M^6``; `method=:gmres` avoids it. Ellipses should use `ellipse`, which is sparse
-  and cheap.
+  ``M = 24`` and 1.6 GiB at ``M = 100``, growing like ``M^4`` in memory and at most ``M^5`` in build time (25 s at
+  ``M = 100``). The build needs little more memory than these matrices (2.6 GiB at its peak at ``M = 100``). The LU
+  factorization made by the first solve grows like ``M^6`` in time and needs as much memory again; `method=:gmres`
+  avoids it. The grid operators `Ω.K_S` and `Ω.K_G`, formed on access, are dense ``N \times N`` matrices (26 GB at
+  ``M = 100``). Ellipses should use `ellipse`, which is sparse and cheap.
 
 **Operators**
 - `ℬ` is a dense direct sum, ``O(N^2)``, and converges algebraically. `𝒱` and `𝒯_vol` are spectral only for

@@ -52,6 +52,10 @@ Base.show(io::IO, G::_DomainKernels) =
 _workspace(::ConformalKernels) = nothing
 _has_hypersingular(::ConformalKernels) = true
 
+# The conformal tables are small (four single shifts) and kept whole: no table per ring of sources
+_ring_table(::ConformalKernels) = nothing
+_ring_table!(::Nothing, G, i′) = nothing
+
 # Entry (p, q) of a disk grid operator from its tables, for p = (i, j), q = (i′, j′), Δ = j - j′ mod Nθ
 @inline function _circ(terms, i, j, i′, Δ)
   acc = zero(ComplexF64)
@@ -62,7 +66,7 @@ _has_hypersingular(::ConformalKernels) = true
 end
 
 # Column q (a source point) of the grid operators K_S, K_N, K_G[1, 1], K_G[1, 2], K_G[2, 2]
-function _kernel_column!(kS, kN, g11, g12, g22, G::ConformalKernels, q, ws=nothing)
+function _kernel_column!(kS, kN, g11, g12, g22, G::ConformalKernels, q, ws=nothing, R=nothing)
   Nr, Nθ = G.Nr, G.Nθ
   i′, j′ = mod1(q, Nr), cld(q, Nr)
   ζq, zq, z′q = G.ζ[q], G.z[q], G.z′[q]
@@ -93,20 +97,30 @@ function _kernel_column!(kS, kN, g11, g12, g22, G::ConformalKernels, q, ws=nothi
   end
 end
 
+# The columns are generated one ring of sources at a time (the sources (i′, j′), j′ = 1, …, Nθ, of one radius), after
+# the tables of that ring (`_ring_table!`), threaded over the angle j′ in `nchunks` chunks of columns
+_ring_chunks(Nθ) = collect(Iterators.partition(1 : Nθ, cld(Nθ, min(Nθ, Threads.nthreads()))))
+
 # The grid operators as dense matrices: K_S, K_N (empty without the hypersingular operator) and the 2×2 blocks
 # of K_G
 function _grid_matrices(G::_DomainKernels)
-  N = G.Nr * G.Nθ
+  Nr, Nθ = G.Nr, G.Nθ
+  N = Nr * Nθ
   hyper = _has_hypersingular(G)
   KS, G11, G12, G22 = (Matrix{ComplexF64}(undef, N, N) for _ = 1 : 4)
   KN = hyper ? Matrix{ComplexF64}(undef, N, N) : []
-  chunks = collect(Iterators.partition(1 : N, cld(N, 4Threads.nthreads())))
-  Threads.@threads for cs in chunks
-    ws = _workspace(G)
-    bN = zeros(ComplexF64, N)
-    for q in cs
-      _kernel_column!(view(KS, :, q), hyper ? view(KN, :, q) : bN, view(G11, :, q), view(G12, :, q),
-                      view(G22, :, q), G, q, ws)
+  R = _ring_table(G)
+  chunks = _ring_chunks(Nθ)
+  wss = [_workspace(G) for _ in chunks]
+  bN = [zeros(ComplexF64, N) for _ in chunks]
+  for i′ = 1 : Nr
+    _ring_table!(R, G, i′)
+    Threads.@threads for c in eachindex(chunks)
+      for j′ in chunks[c]
+        q = i′ + (j′ - 1) * Nr
+        _kernel_column!(view(KS, :, q), hyper ? view(KN, :, q) : bN[c], view(G11, :, q), view(G12, :, q),
+                        view(G22, :, q), G, q, wss[c], R)
+      end
     end
   end
   K_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
@@ -114,56 +128,142 @@ function _grid_matrices(G::_DomainKernels)
   return KS, KN, K_G
 end
 
-# The operators in coefficient space, (P K Q)[idx, idx] for K_S, K_N (if any) and the blocks of K_G, without
-# forming the grid operators: each column is generated, transformed and projected (rows), then the rows of the
-# result are transformed and projected (columns)
-function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
+# The inverse FFT of X[p, :, s] in the source angle, threaded over slices of the rows p and the rings s: the slices and
+# their plans (made here: planning is not thread-safe), one per slice length
+function _source_fft(X, flags)
+  slices = collect(Iterators.partition(1 : size(X, 1), cld(size(X, 1), Threads.nthreads())))
+  plans = Dict(n => plan_bfft!(view(X, 1 : n, :, 1), 2; flags=flags) for n in unique(length.(slices)))
+  return slices, plans
+end
 
-  Nr, _, Nθ = size(Y)
-  N = Nr * Nθ
-  hyper = _has_hypersingular(G)
-  Yₑ, nmₑ = _mode_basis(Y, even)
-  Yₒ, nmₒ = _mode_basis(Y, odd)
-  Rₑ, Rₒ = Yₑ .* dw, Yₒ .* dw
+function _source_fft!(X, (slices, plans), nr)
+  tasks = [(ps, s) for ps in slices for s = 1 : nr]
+  Threads.@threads for t in eachindex(tasks)
+    ps, s = tasks[t]
+    plans[length(ps)] * view(X, ps, :, s)
+  end
+  return X
+end
 
-  # Rows, stored transposed: Tᵀ[q, p] = (P K)[idx[p], q]
-  TS, T11, T12, T22 = (Matrix{ComplexF64}(undef, N, length(even)) for _ = 1 : 4)
-  TN = Matrix{ComplexF64}(undef, N, hyper ? length(odd) : 0)
-  bₑ = _order_blocks(Rₑ, nmₑ, true)
-  bₒ = _order_blocks(Rₒ, nmₒ, true)
+_real_blocks(blocks) = all(all(iszero ∘ imag, B) for (_, _, B) in blocks) ?
+  [(nm, r, real.(B)) for (nm, r, B) in blocks] : blocks
 
-  # The columns are taken in batches of nb: generated, transformed by one FFT, and projected by one matrix product
-  # per order
-  nb = _BATCH
-  plan = plan_fft!(zeros(ComplexF64, Nr, Nθ, nb), 2; flags=FFTW.ESTIMATE | FFTW.UNALIGNED)
-  chunks = collect(Iterators.partition(1 : N, cld(N, 4Threads.nthreads())))
-  Threads.@threads for cs in chunks
-    ws = _workspace(G)
-    US, U11, U12, U22 = (zeros(ComplexF64, Nr, Nθ, nb) for _ = 1 : 4)
-    UN = zeros(ComplexF64, Nr, Nθ, hyper ? nb : 1)
-    bN = zeros(ComplexF64, Nr, Nθ)
-    for qs in Iterators.partition(cs, nb)
-      for (b, q) in enumerate(qs)
-        _kernel_column!(view(US, :, :, b), hyper ? view(UN, :, :, b) : bN, view(U11, :, :, b), view(U12, :, :, b),
-                        view(U22, :, :, b), G, q, ws)
+# X[p, j′, s] = Σᵢ Bₙₘ[i, p] U[i, nm, b] for the columns j′ = js[b] of the ring s, over the order blocks (nm, r, Bₙₘ):
+# the row projection of `_domain_operators`, by hand (it runs threaded, where BLAS would oversubscribe the cores)
+function _project_rows!(X, s, js, U, blocks)
+  Nr = size(U, 1)
+  @inbounds for (nm, r, Bₙₘ) in blocks, (b, j′) in enumerate(js)
+    for (c, p) in enumerate(r)
+      acc = zero(ComplexF64)
+      @simd for i = 1 : Nr
+        acc += Bₙₘ[i, c] * U[i, nm, b]
       end
-      for (U, T) in ((US, TS), (U11, T11), (U12, T12), (U22, T22))
-        plan * U
-        _project_batch!(T, qs, U, bₑ, true)
-      end
-      if hyper
-        plan * UN
-        _project_batch!(TN, qs, UN, bₒ, true)
+      X[p, j′, s] = acc
+    end
+  end
+  return X
+end
+
+# K̂[:, p′] += Σₛ X[:, nm(p′), s] Y[rings[s], p′] over the order blocks (nm, r, Y[:, r]), threaded over the columns p′ (by
+# hand: BLAS between the threaded column passes slows them, its threads still spinning). With a real radial basis the
+# update is a real axpy on the real and imaginary parts, read through real arrays on the same memory
+function _accumulate_rows!(K̂, X, blocks, rings)
+  n = size(K̂, 1)
+  cols = [(nm, p, c, B) for (nm, r, B) in blocks for (c, p) in enumerate(r)]
+  GC.@preserve K̂ X begin
+    real_basis = all(B isa AbstractMatrix{<:Real} for (_, _, B) in blocks)
+    Kf = real_basis ? unsafe_wrap(Array, Ptr{Float64}(pointer(K̂)), (2n, size(K̂, 2))) : K̂
+    Xf = real_basis ? unsafe_wrap(Array, Ptr{Float64}(pointer(X)), (2n, size(X, 2), size(X, 3))) : X
+    m = size(Kf, 1)
+    Threads.@threads for t in eachindex(cols)
+      nm, p, c, B = cols[t]
+      @inbounds for (s, i′) in enumerate(rings)
+        y = B[i′, c]
+        @simd for q = 1 : m
+          Kf[q, p] += Xf[q, nm, s] * y
+        end
       end
     end
   end
-
-  # Columns: row p of P K is column p of Tᵀ, and the result is written transposed back
-  cols(T, Yc, nms) = _transform_columns(T, Yc, nms, Nr, Nθ, false, true)
-  K̂_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
-  K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = cols(T11, Yₑ, nmₑ), cols(T12, Yₑ, nmₑ), cols(T22, Yₑ, nmₑ)
-  K̂_G[2, 1] = K̂_G[1, 2]
-  return cols(TS, Yₑ, nmₑ), (hyper ? cols(TN, Yₒ, nmₒ) : []), K̂_G
-
+  return K̂
 end
 
+# Rings of sources per batch in `_domain_operators`
+const _RING_BATCH = 8
+
+# The operators in coefficient space, (P K Q)[idx, idx] for K_S, K_N (if any) and the blocks of K_G, without
+# forming the grid operators. The sources are taken one ring i′ at a time: the columns of the ring are generated,
+# transformed and projected (rows of P K), and every `_RING_BATCH` rings the rows are transformed in the source angle
+# and added to the result, K̂[:, p′] += Σᵢ′ (P K)^[:, nm(p′), i′] Y[i′, p′]. The memory is that of the result and
+# O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole
+function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
+
+  Nr, _, Nθ = size(Y)
+  hyper = _has_hypersingular(G)
+  Yₑ, nmₑ = _mode_basis(Y, even)
+  Yₒ, nmₒ = _mode_basis(Y, odd)
+  nₑ, nₒ = length(even), hyper ? length(odd) : 0
+
+  # Rows (P: FFT in θ, conjugated radial basis with the weights) and columns (Q: radial basis), real when the
+  # radial basis is (as it is): the hand-written products below are then half the work
+  rₑ, rₒ = _real_blocks(_order_blocks(Yₑ .* dw, nmₑ, true)), _real_blocks(_order_blocks(Yₒ .* dw, nmₒ, true))
+  cₑ, cₒ = _real_blocks(_order_blocks(Yₑ, nmₑ, false)), _real_blocks(_order_blocks(Yₒ, nmₒ, false))
+
+  K̂S, K̂11, K̂12, K̂22 = (zeros(ComplexF64, nₑ, nₑ) for _ = 1 : 4)
+  K̂N = zeros(ComplexF64, nₒ, nₒ)
+
+  # X[p, j′, s]: row p of P K for the source (i′, j′) of the ring s of the batch
+  B = min(_RING_BATCH, Nr)
+  XS, X11, X12, X22 = (zeros(ComplexF64, nₑ, Nθ, B) for _ = 1 : 4)
+  XN = zeros(ComplexF64, nₒ, Nθ, B)
+  flags = FFTW.ESTIMATE | FFTW.UNALIGNED
+  fftₑ = _source_fft(XS, flags)
+  fftₒ = hyper ? _source_fft(XN, flags) : nothing
+
+  # Per chunk of columns of a ring: the workspace of the kernel and the columns, transformed by one FFT
+  chunks = _ring_chunks(Nθ)
+  nb = length(chunks[1])
+  plan = plan_fft!(zeros(ComplexF64, Nr, Nθ, nb), 2; flags=flags)
+  bufs = [(_workspace(G), (zeros(ComplexF64, Nr, Nθ, nb) for _ = 1 : 4)..., zeros(ComplexF64, Nr, Nθ, hyper ? nb : 1),
+           zeros(ComplexF64, Nr, Nθ)) for _ in chunks]
+  R = _ring_table(G)
+
+  pairs = hyper ? ((XS, K̂S, cₑ), (X11, K̂11, cₑ), (X12, K̂12, cₑ), (X22, K̂22, cₑ), (XN, K̂N, cₒ)) :
+                  ((XS, K̂S, cₑ), (X11, K̂11, cₑ), (X12, K̂12, cₑ), (X22, K̂22, cₑ))
+  for rings in Iterators.partition(1 : Nr, B)
+    for (s, i′) in enumerate(rings)
+      _ring_table!(R, G, i′)
+      Threads.@threads for c in eachindex(chunks)
+        ws, US, U11, U12, U22, UN, bN = bufs[c]
+        for js in Iterators.partition(chunks[c], nb)
+          for (b, j′) in enumerate(js)
+            q = i′ + (j′ - 1) * Nr
+            _kernel_column!(view(US, :, :, b), hyper ? view(UN, :, :, b) : bN, view(U11, :, :, b),
+                            view(U12, :, :, b), view(U22, :, :, b), G, q, ws, R)
+          end
+          cols = (s - 1) * Nθ .+ js
+          for (U, X) in ((US, XS), (U11, X11), (U12, X12), (U22, X22))
+            plan * U
+            _project_rows!(X, s, js, U, rₑ)
+          end
+          if hyper
+            plan * UN
+            _project_rows!(XN, s, js, UN, rₒ)
+          end
+        end
+      end
+    end
+    # The rows of the batch: inverse FFT in the source angle, and the radial basis at the rings of the batch
+    nr = length(rings)
+    for (X, K̂, cb) in pairs
+      _source_fft!(X, X === XN ? fftₒ : fftₑ, nr)
+      _accumulate_rows!(K̂, X, cb, rings)
+    end
+  end
+
+  K̂_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
+  K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = K̂11, K̂12, K̂22
+  K̂_G[2, 1] = K̂_G[1, 2]
+  return K̂S, (hyper ? K̂N : []), K̂_G
+
+end

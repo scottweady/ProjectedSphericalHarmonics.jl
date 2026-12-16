@@ -120,16 +120,20 @@ The parametrization places the grid, and must stay smooth. Resampling a curve at
 high-curvature parts (tips, lobes) only a small share of the parameter, so the curve needs hundreds of Fourier modes
 (271 for a 4:1 ellipse, which ``a\cos t + i b\sin t`` gives with one) and the grid cannot resolve the map.
 
-**Cost.** Each column of the grid operators (one source point) is computed from tables of the disk operators and the
-smooth factors, transformed by an FFT and projected radially, and the rows of the result are then transformed the same
-way; the grid operators are not formed. The sum over ``k`` stops, for each pair, where ``|\mu|^{|k|}`` falls below
+**Cost.** The operators are assembled one ring of source points at a time (the sources at one radius, all angles).
+For a ring, the tables of the disk operators of ``e^{2ik\phi}/|\zeta - \eta|`` are formed from their coefficients:
+each of these operators is diagonal in the degree and shifts the order by ``2k``, so the coefficients of all of them
+take ``O(M^3)`` memory, kept for each ``M``. Each column of the grid operators (one source point) is computed from the
+tables and the smooth factors, transformed by an FFT and projected radially; every eight rings, the rows of the result
+are transformed in the source angle and added to the coefficient matrices. Neither the grid operators nor the tables
+of all the sources are formed. The sum over ``k`` stops, for each pair, where ``|\mu|^{|k|}`` falls below
 rounding, and the coefficients of the angular expansion come from a three-term recurrence in ``k`` (run backwards, by
 Miller's algorithm). The targets on one radial line are taken together, so that the recurrence and the sum over ``k``
-are vectorized over the radius, and the columns are transformed and projected in batches. This takes at most
-``O(N^2 M)`` time per disk operator, and the memory of the coefficient matrices. The bean of the tests and the pinwheel
-above build in 0.15 s at ``M = 16`` and in about 1.4 s at ``M = 40`` (laptop, 8 threads); the first domain at a given
-``M`` also makes the tables of the disk operators, about 1 s more at ``M = 40``. The grid operators `Ω.K_S` and `Ω.K_G`
-are formed when accessed, as dense ``N \times N`` matrices. A mapped domain keeps the LU factorization of each of its
+are vectorized over the radius. This takes at most ``O(N^2 M)`` time per disk operator, and memory little more than
+that of the coefficient matrices. The bean of the tests builds in 0.025 s at ``M = 16`` and the pinwheel above in
+0.13 s, both in about 0.85 s at ``M = 40`` (laptop, 8 threads); a three-lobed star builds in 3.7 s at ``M = 64`` and in
+25 s at ``M = 100``, where its coefficient matrices take 1.6 GiB and the build 2.6 GiB at its peak. The grid operators
+`Ω.K_S` and `Ω.K_G` are formed when accessed, as dense ``N \times N`` matrices. A mapped domain keeps the LU factorization of each of its
 operators, made by the first solve with it, so later solves are triangular solves. For one or a few solves, `𝒮⁻¹` and
 `𝒮_st⁻¹` with `method=:gmres` solve by GMRES preconditioned by the disk's operator instead, without a factorization: the
 number of iterations does not grow with ``M`` (25 for `K̂_S` and 29 for `K̂_G` on a three-lobed star at ``M = 32``–64),
