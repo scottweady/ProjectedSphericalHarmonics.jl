@@ -197,8 +197,10 @@ const _RING_BATCH = 8
 # transformed and projected (rows of P K), and every `_RING_BATCH` rings the rows are transformed in the source angle
 # and added to the result, K̂[:, p′] += Σᵢ′ (P K)^[:, nm(p′), i′] Y[i′, p′]. The memory is that of the result and
 # O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole. With stokes = false (mapped kernels only), only
-# K̂_S is made: the kernels of K_G are not summed, and their rows are neither kept nor transformed
-function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true)
+# K̂_S is made: the kernels of K_G are not summed, and their rows are neither kept nor transformed. With `columns` (a
+# `_PairColumns`), the columns of each ring are made by `_pair_kernel!`, in its precision and on its device, in place
+# of `_kernel_column!`
+function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true, columns=nothing)
 
   Nr, _, Nθ = size(Y)
   hyper = _has_hypersingular(G)
@@ -239,12 +241,17 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, sto
   for rings in Iterators.partition(1 : Nr, B)
     for (s, i′) in enumerate(rings)
       _ring_table!(R, G, i′)
+      columns === nothing || _ring_columns!(columns, G, R, i′)
       Threads.@threads for c in eachindex(chunks)
         ws, Ue, UN, bN, bG = bufs[c]
         for js in Iterators.partition(chunks[c], nb)
           for (b, j′) in enumerate(js)
             q = i′ + (j′ - 1) * Nr
-            if stokes
+            if columns !== nothing
+              for t in eachindex(Ue)
+                copyto!(view(Ue[t], :, :, b), view(columns.U[t], :, :, j′))
+              end
+            elseif stokes
               _kernel_column!(view(Ue[1], :, :, b), hyper ? view(UN, :, :, b) : bN, view(Ue[2], :, :, b),
                               view(Ue[3], :, :, b), view(Ue[4], :, :, b), G, q, ws, R)
             else

@@ -265,6 +265,24 @@ let t = 2π .* (0 : 255) ./ 256
     end
     check("  H⁺, H⁻ normalized through H⁰: ", err, 1e-13)
   end
+  # The kernels pair by pair (`_pair_kernel!`, KernelAbstractions on the CPU): in Float64 the operators of the default
+  # build, in Float32 to its rounding
+  blk(A) = [A[1, 1] A[1, 2]; A[2, 1] A[2, 2]]
+  for (name, γ) in (("pinwheel", pinwheel), ("dumbbell", dumbbell))
+    Ω₀ = domain(γ.(t), 20)
+    Ω₁, Ω₂ = domain(γ.(t), 20; backend=PSH.KA.CPU()), domain(γ.(t), 20; precision=Float32)
+    check("  pair kernel in Float64, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₁.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₁.K̂_G), blk(Ω₀.K̂_G))), 1e-12)
+    check("  pair kernel in Float32, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₂.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₂.K̂_G), blk(Ω₀.K̂_G))), 2e-6)
+    check("  pair kernel in Float32, $name capacitance: ", abs(cap(Ω₂) / cap(Ω₀) - 1), 2e-7)
+  end
+  Ωl, Ωh = domain(pinwheel.(t), 16; operators=:laplace), domain(pinwheel.(t), 16; hermitian=true)
+  check("  pair kernel in Float64, :laplace and hermitian: ",
+        max(relerr(domain(pinwheel.(t), 16; operators=:laplace, backend=PSH.KA.CPU()).K̂_S, Ωl.K̂_S),
+            relerr(Matrix(domain(pinwheel.(t), 16; hermitian=true, backend=PSH.KA.CPU()).K̂_S), Matrix(Ωh.K̂_S))), 1e-12)
+  @test_throws ArgumentError domain(pinwheel.(t), 8; precision=Float16)
+  @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, precision=Float32)
   @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, operators=:laplace)
 

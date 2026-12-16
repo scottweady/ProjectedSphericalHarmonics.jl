@@ -1,0 +1,205 @@
+# ---- The kernels of a mapped domain pair by pair, generic in the precision and the device --------------------------
+# The columns of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] for the sources of one ring i′, as one
+# KernelAbstractions kernel with one work item per pair (target p = (i, j), source q = (i′, j′)), in the real type T
+# (Float64 or Float32) on any backend (the CPU, or a GPU: Metal, CUDA). It computes the same sums as `_kernel_column!`:
+#
+# * P, Q from the divided differences of the inverse map (`_inverse_pq`), with the points z, h, g stored as two numbers
+#   of type T each (hi + lo), so that the differences of close points are exact (Sterbenz's lemma) in Float32 too.
+#   The cut of `_cut_split` is applied as in `_divdiff`.
+# * The H⁰, H⁺, H⁻ by the backward recurrence of `_recur_H!` (with the reciprocals computed on the fly, so with no
+#   limit on its length), fused with the sums over k by Horner's rule in descending k, which is the order of the
+#   recurrence: with ω = μ̄ e^{2iθⱼ} the phases of the tables enter through the base, and no arrays are needed.
+# * H⁰ normalized by H⁰₀ = (2/π)K(s) from the arithmetic-geometric mean, and H⁺, H⁻ through H⁰ (`_plus_minus_scale`).
+#
+# The sums are truncated where |μ|^k falls below the rounding of T (`_pair_cutoffs`). In Float32 the result is
+# accurate to about 1e-6 (|μ| ≤ 0.5: 5e-7; |μ| ≈ 0.9: 1e-5).
+
+using KernelAbstractions
+const KA = KernelAbstractions
+
+# log of the size below which the terms |μ|^k are dropped, and below which the recurrence is accurate enough (for |μ|^κ)
+_pair_cutoffs(::Type{Float64}) = (log(1e-17), log(1e-19))
+_pair_cutoffs(::Type{Float32}) = (log(3f-8), log(1f-9))
+
+# H⁰₀(s) = ₂F₁(1/2, 1/2; 1; s) = (2/π) K(s) = 1/AGM(1, √(1 - s))
+@inline function _agm_H0(s::T) where T
+  a, b = one(T), sqrt(max(one(T) - s, zero(T)))
+  for _ = 1 : 12
+    abs(a - b) <= 4eps(T) * a && break
+    a, b = (a + b) / 2, sqrt(a * b)
+  end
+  return 2 / (a + b)
+end
+
+@kernel inbounds=true function _pair_kernel!(US, U11, U12, U22, @Const(zh), @Const(zl), @Const(hh), @Const(hl),
+                                             @Const(gh), @Const(gl), @Const(ad), @Const(cd), @Const(ζ), @Const(J),
+                                             @Const(e1), @Const(C), i′::Int32, Nr::Int32, Nθ::Int32, K::Int32,
+                                             m₀::T, m₁::T, LK::T, LR::T, stokes::Bool) where T
+  i, j, jp = @index(Global, NTuple)
+  p = i + (j - 1) * Nr
+  q = i′ + (jp - 1) * Nr
+  Δ = mod(j - jp, Nθ) + 1
+  o = one(T)
+  zc = zero(Complex{T})
+
+  # P, Q (`_inverse_pq`, `_divdiff`)
+  if p == q
+    A, Cq = ad[p], cd[p]
+  else
+    dz = (zh[p] - zh[q]) + (zl[p] - zl[q])
+    dh = (hh[p] - hh[q]) + (hl[p] - hl[q])
+    dg = (gh[p] - gh[q]) + (gl[p] - gl[q])
+    v = conj(dz) / abs2(dz)
+    A, Cq = dh * v, conj(dg * v)
+  end
+  d = o / (abs2(A) - abs2(Cq))
+  P, Q = conj(A) * d, -Cq * d
+  if p != q && isfinite(m₀)
+    v₀, v₁ = m₀^2 / (o + m₀^2), m₁^2 / (o + m₁^2)
+    x = (abs2(Q) / (abs2(P) + abs2(Q)) - v₀) / (v₁ - v₀)
+    if x > 0
+      τ = x >= o ? o : o / (o + exp(o / x - o / (o - x)))
+      Δζ = ζ[p] - ζ[q]
+      P, Q = P + τ * Q * conj(Δζ) / Δζ, (o - τ) * Q
+    end
+  end
+  P² = abs2(P)
+  μ = Q * conj(P) / P²
+  s = abs2(μ)
+
+  # The orders kept, |k| ≤ kk, and the start Nm of the recurrence
+  Kₚ = κ = Int32(0)
+  if s > T(1e-30)
+    L = log(s) / 2
+    Kₚ = min(K, unsafe_trunc(Int32, ceil(LK / L)))
+    κ = unsafe_trunc(Int32, ceil(LR / L)) + Int32(2)
+  end
+  kk = min(K, Kₚ + Int32(1))
+  nmax = kk + Int32(1)
+  Nm = max(nmax + Int32(2), cld(κ + nmax, Int32(2)) + Int32(4))
+  base = K + Int32(1)
+
+  # The recurrences of `_recur_H!` from Nm down (x: H⁰, y: H⁺, z: H⁻, unnormalized), and the Horner sums
+  #   Sp = Σₙ xₙ ωⁿ C₊ₙ, Sm = Σₙ xₙ ω̄ⁿ C₋ₙ (n ≥ 0)                                  for s₀,
+  #   A1 = Σₙ zₙ ω̄ⁿ⁻¹ C₁₋ₙ, A4 = Σₙ zₙ ωⁿ⁻¹ Cₙ₋₁ (n ≥ 1), A2, A3 the same with yₙ, Cₙ₊₁ (n ≥ 0)   for s₊, s₋
+  ej = e1[j]                                    # e^{2iθⱼ}
+  ω = conj(μ) * ej
+  ω̄ = conj(ω)
+  x₁ = y₁ = z₁ = o
+  x₂ = y₂ = z₂ = zero(T)
+  Sm = Sp = A1 = A2 = A3 = A4 = zc
+  cur_p = cur_m = up_p = up_m = zc
+  x₀ = x1n = x2n = y₀ = y1n = z1n = z2n = zero(T)
+  half = T(0.5)
+  rA = o / (-half - Nm)                         # 1/(p - m + 1) for H⁺ (p = -3/2), at m + 1
+  rB = o / (half - Nm)                          # and for H⁰ (p = -1/2), at m
+  for m = Nm : Int32(-1) : Int32(1)
+    rC = o / (3half - m)                        # for H⁻ (p = 1/2) at m; for H⁺ at m - 1, H⁰ at m - 1
+    a = m * (o + s)
+    x = (a * x₁ + (s * (m + half)) * x₂) * rB
+    x₂, x₁ = x₁, x
+    if stokes
+      y = ((a + 2s) * y₁ + (s * (m + 3half)) * y₂) * rA
+      z = ((a - 2s) * z₁ + (s * (m - half)) * z₂) * rC
+      y₂, y₁ = y₁, y
+      z₂, z₁ = z₁, z
+    else
+      y = z = zero(T)
+    end
+    rA, rB = rB, rC
+    n = m - Int32(1)                            # x, y, z are now the order n
+    n == Int32(2) && (x2n = x; z2n = z)
+    n == Int32(1) && (x1n = x; y1n = y; z1n = z)
+    n == Int32(0) && (x₀ = x; y₀ = y)
+    if n <= nmax
+      lo_p = lo_m = zc
+      if n >= Int32(1)
+        lo_p = C[i, base + n - Int32(1), Δ]
+        lo_m = C[i, base + Int32(1) - n, Δ]
+        if stokes
+          A1 = A1 * ω̄ + z * lo_m
+          A4 = A4 * ω + z * lo_p
+        end
+      end
+      if n <= kk
+        Sm = Sm * ω̄ + x * cur_m
+        Sp = Sp * ω + x * cur_p
+      end
+      if stokes && n <= kk - Int32(1)
+        A2 = A2 * ω + y * up_p
+        A3 = A3 * ω̄ + y * up_m
+      end
+      up_p, up_m = cur_p, cur_m
+      cur_p, cur_m = lo_p, lo_m
+    end
+  end
+
+  c₀ = _agm_H0(s) / x₀
+  h = J[q] / sqrt(P²)
+  k₀ = h * (c₀ * (Sm + Sp - x₀ * up_p))         # the k = 0 term is in both sums
+  US[i, j, jp] = k₀
+  if stokes
+    c₊, c₋ = _plus_minus_scale(c₀, s, x₀, x1n, x2n, y₀, y1n, z1n, z2n)
+    s₊ = c₋ * μ * A1 + c₊ * ej * A2
+    s₋ = c₊ * conj(ej) * A3 + c₋ * conj(μ) * A4
+    P̂² = P * P / P²
+    e, ē = h * P̂² * s₊, h * conj(P̂²) * s₋
+    U11[i, j, jp] = T(1.5) * k₀ + (e + ē) / 4
+    U22[i, j, jp] = T(1.5) * k₀ - (e + ē) / 4
+    U12[i, j, jp] = (e - ē) * Complex{T}(0, -0.25)
+  end
+end
+
+# The columns of a ring by `_pair_kernel!` in type T on `backend`, copied into the host arrays U (Nr × Nθ × Nθ,
+# ComplexF64, the column of the source (i′, j′) in U[:, :, j′]): the point data and buffers on the device, made once
+_pairs_dev(backend, x) = (y = KA.allocate(backend, eltype(x), size(x)); copyto!(y, x); y)
+_two_float(T, x) = (hi = Complex{T}.(x); (hi, Complex{T}.(x .- ComplexF64.(hi))))
+
+struct _PairColumns{T, B, P, D}
+  backend::B
+  pts::P                                        # zh, zl, hh, hl, gh, gl, ad, cd, ζ, J, e1 on the device
+  C::D                                          # the ring table C[i, k + K + 1, Δ], Complex{T}, on the device
+  Ch::Array{Complex{T}, 3}
+  Ud::Vector{D}                                 # the columns on the device (K_S, then K_G[1, 1], [1, 2], [2, 2])
+  Uh::Array{Complex{T}, 3}                      # one column block on the host, in T
+  U::Vector{Array{ComplexF64, 3}}
+  cut::NTuple{2, T}
+  stokes::Bool
+end
+
+function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=true) where T
+  dd = G.map
+  Nr, Nθ, K = G.Nr, G.Nθ, G.K
+  dev(x) = _pairs_dev(backend, x)
+  (zh, zl), (hh, hl), (gh, gl) = _two_float(T, dd.z), _two_float(T, dd.h), _two_float(T, dd.g)
+  pts = dev.((zh, zl, hh, hl, gh, gl, Complex{T}.(dd.a), Complex{T}.(dd.c), Complex{T}.(G.ζ), T.(G.J),
+              Complex{T}.(G.phases[K + 2, :])))
+  nU = stokes ? 4 : 1
+  Ud = [KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ) for _ = 1 : 4]  # (all four are arguments of the kernel)
+  return _PairColumns{T, typeof(backend), typeof(pts), typeof(Ud[1])}(backend, pts,
+    KA.allocate(backend, Complex{T}, Nr, 2K + 1, Nθ), zeros(Complex{T}, Nr, 2K + 1, Nθ), Ud,
+    zeros(Complex{T}, Nr, Nθ, Nθ), [zeros(ComplexF64, Nr, Nθ, Nθ) for _ = 1 : nU], T.(dd.cut), stokes)
+end
+
+# The columns of ring i′ into W.U, from its table R (`_ring_table!`)
+function _ring_columns!(W::_PairColumns{T}, G::MappedKernels, R::_RingTable, i′) where T
+  Nr, Nθ, K = G.Nr, G.Nθ, G.K
+  R.ring[] == i′ || error("the ring table is for ring $(R.ring[]), not $i′")
+  @inbounds for Δ = 1 : Nθ, k = 1 : 2K + 1, i = 1 : Nr
+    W.Ch[i, k, Δ] = complex(R.Cr[i, k, Δ], R.Ci[i, k, Δ])
+  end
+  copyto!(W.C, W.Ch)
+  LK, LR = _pair_cutoffs(T)
+  _pair_kernel!(W.backend)(W.Ud..., W.pts..., W.C, Int32(i′), Int32(Nr), Int32(Nθ), Int32(K), W.cut..., T(LK), T(LR),
+                           W.stokes; ndrange=(Nr, Nθ, Nθ))
+  KA.synchronize(W.backend)
+  for t in eachindex(W.U)
+    copyto!(W.Uh, W.Ud[t])
+    W.U[t] .= W.Uh                              # to ComplexF64, for the transforms on the host
+  end
+  return W
+end
+
+# The `columns` of `_domain_operators` for (precision, backend), or nothing
+_pair_columns(G, ::Nothing, stokes) = nothing
+_pair_columns(G, (T, backend), stokes) = _PairColumns(G, T, backend; stokes=stokes)
