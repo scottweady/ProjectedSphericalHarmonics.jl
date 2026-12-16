@@ -28,14 +28,24 @@ struct Domain
   ext       # EllipseGeometry for close evaluation, or nothing
   factors   # cache made on first use: LU factorizations of the operators (`solve`), and the close-evaluation
             # geometry of a Winslow domain (`exterior_geometry`)
+  weight    # weight of the single-layer unknown: the coefficients of a density σ are psh(σ .* weight), with weight
+            # w (default) or w J (`hermitian=true`)
 end
 
 Domain(D, f, df, z, dz, K_S, K_N, K_G, K̂_S, K̂_N, K̂_G, ext) =
   Domain(D, f, df, z, dz, K_S, K_N, K_G, K̂_S, K̂_N, K̂_G, ext, (IdDict{Any, Any}(), ReentrantLock()))
+Domain(D, f, df, z, dz, K_S, K_N, K_G, K̂_S, K̂_N, K̂_G, ext, factors) =
+  Domain(D, f, df, z, dz, K_S, K_N, K_G, K̂_S, K̂_N, K̂_G, ext, factors, D.w)
+
+# The weight of the single-layer unknown (see the field `weight`): `D.w` on a disk
+_weight(Ω::Domain) = getfield(Ω, :weight)
+_weight(D) = D.w
 
 # Factorization of the operator `M` (a matrix, or a 2×2 block of matrices assembled into one), made
 # once per domain. The cache is keyed by the identity of `M`, so `M` must not be modified in place
 function factorization(Ω::Domain, M)
+  M isa _HermitianOperator && return M                       # factored in place, on first use
+  M isa AbstractMatrix{_HermitianBlock} && return M[1, 1].op
   cache, lk = getfield(Ω, :factors)
   lock(lk) do
     get!(cache, M) do
@@ -63,6 +73,14 @@ for any smooth simply connected domain. The parametrization of `γ` places the g
 the disk goes to ``γ(t)``. `γ = a cos t + i b sin t` gives the affine map of `ellipse`. There is no hypersingular
 operator `𝒩` (`ellipse` has one). Strongly deformed shapes converge slowly.
 
+`hermitian = true` takes ``wσJ`` as the unknown of the single-layer operators, in place of ``wσ`` (``J`` the Jacobian
+of the map): their kernel is then symmetric, and `K̂_S` and the 2×2 block operator `K̂_G` are Hermitian positive definite.
+Each is kept as one array, which the first solve replaces by its Cholesky factor: the operator and its factorization
+take the memory of the operator alone (`K̂_G` is one ``2n × 2n`` array, its blocks applied through it). `𝒮`, `𝒮⁻¹`,
+`𝒮_st` and `𝒮_st⁻¹` take and return densities as before; `solve` and `apply` with `Ω.K̂_S` or `Ω.K̂_G` act on the
+coefficients of the new unknown, `psh(σ .* Ω.weight, Ω)` with `Ω.weight` ``= wJ``. The results agree with the default
+form to discretization accuracy.
+
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
 
@@ -74,18 +92,19 @@ inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and us
     Mapped domains are experimental: their accuracy and interface may change. The operators are
     dense (moderate `M` only). For ellipses, use `ellipse`.
 """
-function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow)
+function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=false)
   γ = boundary_samples(γ)
   if map === :harmonic
     @warn "map = :harmonic is deprecated and has been removed: using the Winslow map (map = :winslow)" maxlog=1
     map = :winslow
   end
-  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ)
+  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ; hermitian=hermitian)
+  hermitian && throw(ArgumentError("hermitian = true needs the Winslow map (map = :winslow)"))
   map === :conformal && return _conformal_domain(γ, Mℓ, Mₘ)
   throw(ArgumentError("map must be :winslow or :conformal, not :$map"))
 end
 
-domain(γ, M::Int; map::Symbol=:winslow) = domain(γ, M, M; map=map)
+domain(γ, M::Int; map::Symbol=:winslow, hermitian::Bool=false) = domain(γ, M, M; map=map, hermitian=hermitian)
 
 """
     boundary_samples(γ; tol=1e-14, nmax=8192) -> Vector{ComplexF64}
@@ -144,7 +163,7 @@ function _conformal_domain(γ, Mℓ, Mₘ)
 
 end
 
-function _winslow_domain(γ, Mℓ, Mₘ)
+function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false)
 
   F = winslowmap(γ)
   D = disk(Mℓ, Mₘ)
@@ -162,11 +181,22 @@ function _winslow_domain(γ, Mℓ, Mₘ)
   dw = vec(D.dw)
 
   dd = _InverseDD(F, vec(z))
-  G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
-  K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
-
   df(x) = (∂(F, x), ∂̄(F, x))
-  return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing)
+  if !hermitian
+    G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
+    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[])
+    return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing)
+  end
+
+  # The unknown wσJ: the kernels without the Jacobian of the source, and the blocks of K̂_G assembled into one array (its
+  # upper triangle: the lower-left block is not written)
+  G = MappedKernels(D, dd, ones(length(J)), Y, dw, even; name="Winslow map")
+  n = length(even)
+  AS, AG = zeros(ComplexF64, n, n), zeros(ComplexF64, 2n, 2n)
+  _domain_operators(G, Y, dw, even, Int[];
+                    out=(AS, view(AG, 1 : n, 1 : n), view(AG, 1 : n, n + 1 : 2n), view(AG, n + 1 : 2n, n + 1 : 2n)))
+  K̂_S, K̂_G = _HermitianOperator(AS), _hermitian_blocks(_HermitianOperator(AG))
+  return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing, (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)
 
 end
 

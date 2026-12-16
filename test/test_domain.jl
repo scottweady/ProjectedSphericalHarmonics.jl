@@ -1,4 +1,5 @@
 using SpecialFunctions: ellipe, ellipk
+using LinearAlgebra: norm, Hermitian, isposdef
 
 println("Testing domain operators...")
 
@@ -212,6 +213,34 @@ let t = 2π .* (0 : 255) ./ 256
   check("  𝒮_st⁻¹ by GMRES vs LU (pinwheel): ",
         maximum(maximum(abs.(Fg[k] .- Fl[k])) for k = 1 : 2) / maximum(abs.(Fl[1])), 1e-10)
   @test_throws ArgumentError 𝒮⁻¹(f, Ω; method=:cholesky)
+
+  # hermitian = true: the unknown wσJ, Hermitian positive definite operators factored in place by Cholesky
+  Ωh = domain(pinwheel.(t), 16; hermitian=true)
+  # the arrays as assembled (both triangles of K̂_S and of the diagonal blocks of K̂_G; the lower-left block is not written)
+  A, AG, n = copy(Ωh.K̂_S.A), copy(Ωh.K̂_G[1, 1].op.A), size(Ωh.K̂_S, 1)
+  A11, A22 = AG[1 : n, 1 : n], AG[n + 1 : 2n, n + 1 : 2n]
+  check("  hermitian K̂_S and the diagonal blocks of K̂_G are Hermitian: ",
+        maximum(norm(B - B') / norm(B) for B in (A, A11, A22)), 1e-13)
+  @test isposdef(Hermitian(A, :U)) && isposdef(Hermitian(AG, :U))
+  Sσ, Sf = 𝒮(σl, Ωh), 𝒮_st(Fl, Ωh)                    # products before the factorization
+  σh, Fh = 𝒮⁻¹(f, Ωh), 𝒮_st⁻¹(u, Ωh)
+  @test Ωh.K̂_S.factored && Ωh.K̂_G[1, 1].op.factored
+  check("  hermitian 𝒮, 𝒮_st before vs after factoring in place: ",
+        max(relerr(𝒮(σl, Ωh), Sσ), maximum(relerr(𝒮_st(Fl, Ωh)[k], Sf[k]) for k = 1 : 2)), 1e-13)
+  check("  hermitian 𝒮⁻¹ vs default (charge): ", abs(integral(σh, Ωh) / integral(σl, Ω) - 1), 1e-6)
+  check("  hermitian 𝒮⁻¹ by GMRES vs Cholesky: ", relerr(𝒮⁻¹(f, Ωh; method=:gmres), σh), 1e-10)
+  check("  hermitian 𝒮_st⁻¹ by GMRES vs Cholesky: ",
+        maximum(relerr(𝒮_st⁻¹(u, Ωh; method=:gmres)[k], Fh[k]) for k = 1 : 2), 1e-10)
+  check("  hermitian 𝒮_st blocks vs the whole operator: ",
+        relerr(𝒮_st(1, 1, Fh[1], Ωh) .+ 𝒮_st(1, 2, Fh[2], Ωh), 𝒮_st(Fh, Ωh)[1]), 1e-13)
+  Ωh = domain(pinwheel.(t), 24; hermitian=true)
+  check("  hermitian pinwheel, M = 24 vs M = 32: ", maximum(abs.((cap(Ωh), drag(Ωh), torque(Ωh)) .- ref) ./ ref), 1e-5)
+  Ω, Ωh = domain(pinwheel.(t), 12), domain(pinwheel.(t), 12; hermitian=true)
+  F2 = [[1.0, 0.5, 0.1], [-0.3, 0.2, 0.0]]
+  _, U = suspension_mobility_solve([0.0im, 3.0 + 1.0im], [0.0, 0.7], nothing, nothing, F2, Ω; eps=1e-10, gmrestol=1e-10)
+  _, Uh = suspension_mobility_solve([0.0im, 3.0 + 1.0im], [0.0, 0.7], nothing, nothing, F2, Ωh; eps=1e-10, gmrestol=1e-10)
+  check("  hermitian suspension of two pinwheels vs default: ", relerr(reduce(vcat, Uh), reduce(vcat, U)), 1e-4)
+  @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, hermitian=true)
 
   # The curve as a function, or with its endpoint repeated: the same samples as γ(t), t = 2πj/N
   star(s) = (1 + 0.2cos(5s)) * cis(s)

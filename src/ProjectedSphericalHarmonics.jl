@@ -35,6 +35,7 @@ export disk, Disk
 # Non-circular domains
 include("domains/conformal.jl")
 include("domains/winslow.jl")
+include("domains/hermitian.jl")
 include("domains/domain.jl")
 include("domains/kernels/kernels.jl")
 include("domains/kernels/kernel_series.jl")

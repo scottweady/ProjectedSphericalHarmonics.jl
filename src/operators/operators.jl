@@ -53,6 +53,17 @@ function apply(M, û::AbstractArray, Ω; parity=:even)
   return f̂
 end
 
+# A 2×2 block operator kept as one Hermitian operator (`domain(γ, M; hermitian=true)`): one product with it
+function apply(M::AbstractMatrix{_HermitianBlock}, f̂::Tuple, Ω; parity=:even)
+  idx = findall(getproperty(Ω, parity))
+  n = length(idx)
+  v = M[1, 1].op * vcat(f̂[1][idx], f̂[2][idx])
+  û1, û2 = zeros(ComplexF64, size(Ω.z)), zeros(ComplexF64, size(Ω.z))
+  û1[idx] .= view(v, 1 : n)
+  û2[idx] .= view(v, n + 1 : 2n)
+  return û1, û2
+end
+
 function apply(M, f̂::Tuple, Ω; parity=:even)
   return (apply(M[1,1], f̂[1], Ω; parity=parity) .+ apply(M[1,2], f̂[2], Ω; parity=parity),
           apply(M[2,1], f̂[1], Ω; parity=parity) .+ apply(M[2,2], f̂[2], Ω; parity=parity))
@@ -96,7 +107,8 @@ end
 function _solve(M, b, Ω, method, preconditioner, reltol)
   method === :lu && return _factorization(Ω, M) \ b
   method === :gmres || throw(ArgumentError("method must be :lu or :gmres, got :$method"))
-  A = M isa AbstractMatrix{<:AbstractMatrix} ? _BlockOperator(M) : M
+  A = M isa AbstractMatrix{_HermitianBlock} ? M[1, 1].op :
+      M isa AbstractMatrix{<:AbstractMatrix} ? _BlockOperator(M) : M
   Pr = preconditioner === nothing ? IterativeSolvers.Identity() : preconditioner
   n = length(b)
   x, history = IterativeSolvers.gmres(A, b; Pr=Pr, reltol=reltol, restart=min(n, 200), maxiter=n, log=true)

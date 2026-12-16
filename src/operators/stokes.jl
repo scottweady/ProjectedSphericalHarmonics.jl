@@ -27,7 +27,7 @@ function 𝒮_st(f::Tuple, Ω; μ_bottom=1.0, μ_top=0.0)
     f = (fill(f[1], size(Ω.z)), fill(f[2], size(Ω.z)))
   end
 
-  f̂ = psh(f .* Ω.w, Ω, parity=:even)
+  f̂ = psh(f .* _weight(Ω), Ω, parity=:even)
   û = apply(Ω.K̂_G, f̂, Ω) ./ μ
   return ipsh(û, Ω, parity=:even)
   
@@ -51,7 +51,7 @@ Single layer operator for in-plane Stokes flow (see `𝒮_st(f, Ω)`), evaluated
 """
 function 𝒮_st(i::Int, j::Int, f::AbstractMatrix{ComplexF64}, Ω; μ_bottom=1.0, μ_top=0.0)
   μ = μ_bottom + μ_top
-  f̂ = psh(f .* Ω.w, Ω, parity=:even)
+  f̂ = psh(f .* _weight(Ω), Ω, parity=:even)
   û = apply(Ω.K̂_G[i, j], f̂, Ω) ./ μ
   return ipsh(û, Ω, parity=:even)
 end
@@ -85,7 +85,7 @@ function 𝒮_st⁻¹(u::Tuple, Ω; μ_bottom=1.0, μ_top=0.0, method=:lu, relto
   û = psh(u, Ω, parity=:even)
   Pr = method === :gmres ? _disk_preconditioner(Ω, :stokes) : nothing
   f̂ = solve(Ω.K̂_G, û, Ω, parity=:even, method=method, preconditioner=Pr, reltol=reltol) .* μ
-  return ipsh(f̂, Ω, parity=:even) ./ Ω.w
+  return ipsh(f̂, Ω, parity=:even) ./ _weight(Ω)
   
 end
 

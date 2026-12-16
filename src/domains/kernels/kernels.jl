@@ -169,18 +169,19 @@ end
 # update is a real axpy on the real and imaginary parts, read through real arrays on the same memory
 function _accumulate_rows!(K̂, X, blocks, rings)
   n = size(K̂, 1)
+  stride(K̂, 1) == 1 || throw(ArgumentError("K̂ must have unit stride down its columns"))
   cols = [(nm, p, c, B) for (nm, r, B) in blocks for (c, p) in enumerate(r)]
+  real_basis = all(B isa AbstractMatrix{<:Real} for (_, _, B) in blocks)
   GC.@preserve K̂ X begin
-    real_basis = all(B isa AbstractMatrix{<:Real} for (_, _, B) in blocks)
-    Kf = real_basis ? unsafe_wrap(Array, Ptr{Float64}(pointer(K̂)), (2n, size(K̂, 2))) : K̂
     Xf = real_basis ? unsafe_wrap(Array, Ptr{Float64}(pointer(X)), (2n, size(X, 2), size(X, 3))) : X
-    m = size(Kf, 1)
     Threads.@threads for t in eachindex(cols)
       nm, p, c, B = cols[t]
+      # column p of K̂ (as reals): K̂ may be a block of a larger array
+      Kp = real_basis ? unsafe_wrap(Array, Ptr{Float64}(pointer(K̂, (p - 1) * n + 1)), 2n) : view(K̂, :, p)
       @inbounds for (s, i′) in enumerate(rings)
         y = B[i′, c]
-        @simd for q = 1 : m
-          Kf[q, p] += Xf[q, nm, s] * y
+        @simd for q in eachindex(Kp)
+          Kp[q] += Xf[q, nm, s] * y
         end
       end
     end
@@ -196,7 +197,7 @@ const _RING_BATCH = 8
 # transformed and projected (rows of P K), and every `_RING_BATCH` rings the rows are transformed in the source angle
 # and added to the result, K̂[:, p′] += Σᵢ′ (P K)^[:, nm(p′), i′] Y[i′, p′]. The memory is that of the result and
 # O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole
-function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
+function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing)
 
   Nr, _, Nθ = size(Y)
   hyper = _has_hypersingular(G)
@@ -209,7 +210,9 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
   rₑ, rₒ = _real_blocks(_order_blocks(Yₑ .* dw, nmₑ, true)), _real_blocks(_order_blocks(Yₒ .* dw, nmₒ, true))
   cₑ, cₒ = _real_blocks(_order_blocks(Yₑ, nmₑ, false)), _real_blocks(_order_blocks(Yₒ, nmₒ, false))
 
-  K̂S, K̂11, K̂12, K̂22 = (zeros(ComplexF64, nₑ, nₑ) for _ = 1 : 4)
+  # The results, or the zeroed arrays given in `out` (views with unit stride down the columns, such as blocks of one
+  # array)
+  K̂S, K̂11, K̂12, K̂22 = out === nothing ? Tuple(zeros(ComplexF64, nₑ, nₑ) for _ = 1 : 4) : out
   K̂N = zeros(ComplexF64, nₒ, nₒ)
 
   # X[p, j′, s]: row p of P K for the source (i′, j′) of the ring s of the batch
@@ -261,6 +264,8 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd)
     end
   end
 
+  # With `out`, the results are in its arrays (gathering views into K̂_G below would copy them)
+  out === nothing || return nothing
   K̂_G = Matrix{Matrix{ComplexF64}}(undef, 2, 2)
   K̂_G[1, 1], K̂_G[1, 2], K̂_G[2, 2] = K̂11, K̂12, K̂22
   K̂_G[2, 1] = K̂_G[1, 2]

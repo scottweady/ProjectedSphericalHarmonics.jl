@@ -284,7 +284,7 @@ function 𝒮(u, Ω::Domain)
   if isa(u, Number)
     u = fill(u, size(Ω.z))
   end
-  û = psh(u .* Ω.w, Ω, parity=:even)
+  û = psh(u .* _weight(Ω), Ω, parity=:even)
   Ŝu = apply(Ω.K̂_S, û, Ω, parity=:even)
   return ipsh(Ŝu, Ω, parity=:even)
 end
@@ -296,7 +296,7 @@ function 𝒮⁻¹(f, Ω::Domain; method=:lu, reltol=1e-13)
   f̂ = psh(f, Ω, parity=:even)
   Pr = method === :gmres ? _disk_preconditioner(Ω, :laplace) : nothing
   û = solve(Ω.K̂_S, f̂, Ω, parity=:even, method=method, preconditioner=Pr, reltol=reltol)
-  return ipsh(û, Ω, parity=:even) ./ Ω.w
+  return ipsh(û, Ω, parity=:even) ./ _weight(Ω)
 end
 
 function 𝒩(u, Ω::Domain)

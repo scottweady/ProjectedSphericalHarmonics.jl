@@ -140,3 +140,18 @@ number of iterations does not grow with ``M`` (25 for `K̂_S` and 29 for `K̂_G`
 and at ``M = 64`` one Stokes solve takes 0.26 s against 2.7 s for the factorization. A domain whose shape changes must be built again, with its factorizations; a moving rigid body need
 not, as its operators are those of its own frame. [Close evaluation](@ref method-suspensions) between bodies
 continues the Winslow map off the body.
+
+**Hermitian form.** The kernel of the grid operators carries the Jacobian ``J`` of the source point, so `K̂_S` and
+`K̂_G` are not symmetric. `domain(γ, M; hermitian=true)` takes ``w\sigma J`` as the unknown of the single-layer
+operators, in place of ``w\sigma``: their kernel is then symmetric in the two points, and `K̂_S` and the ``2 \times 2``
+block operator `K̂_G` are Hermitian positive definite, with condition numbers close to the disk's. Each is kept as one
+array (`K̂_G` as one ``2n \times 2n`` array, whose blocks `Ω.K̂_G[i, j]` apply through it), which the first solve
+replaces by its Cholesky factor: the operator and its factorization take the memory of the operator alone. `𝒮`, `𝒮⁻¹`,
+`𝒮_st` and `𝒮_st⁻¹` take and return densities as before; `solve` and `apply` with `Ω.K̂_S` or `Ω.K̂_G` act on the
+coefficients of the new unknown, `psh(σ .* Ω.weight, Ω)` (``\texttt{Ω.weight} = wJ``). Integrated quantities agree with
+the default form to discretization accuracy (on the pinwheel at ``M = 16``, the charge to ``2 \times 10^{-7}`` and the mobility matrix to
+``2 \times 10^{-6}``);
+the density itself is somewhat less accurate pointwise at low ``M`` (2% against 0.7% at ``M = 16``, the same at
+``M = 24``), as ``w\sigma J`` carries the variation of ``J``. At ``M = 100`` (a three-lobed star, laptop) a domain
+with both operators factored keeps 2.0 GiB against 3.6 GiB, the first Laplace and Stokes solves take 10 s against 19 s,
+and the peak memory is 3.9 GiB against 6.8 GiB.

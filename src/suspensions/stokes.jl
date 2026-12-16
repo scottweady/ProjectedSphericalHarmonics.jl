@@ -405,16 +405,24 @@ function suspension_mobility_solve(xcm, θcm, uinf, uslip, F::Vector, Ω; eps=1e
   # read as a velocity, the single-body solve gives
   #   R = M⁻¹ (rU − μ B g),   δf̃ = μ g + Σₖ Rₖ h̃ₖ,   h̃ₖ = μ K⁻¹ psh(eₖ),
   # with B g the force and torque of the density ipsh(g)/w and e = (1,0), (0,1), (−y,x) the
-  # rigid motions. K is factored once per solve (once per domain for a `Domain`).
+  # rigid motions. K is factored once per solve (once per domain for a `Domain`). On a domain built
+  # with `hermitian=true`, K⁻¹ gives the coefficients of the density times wJ (`_weight`): `to_w`
+  # takes them to those of the density times w, the unknown f̃ here.
   μ    = μ_bottom + μ_top
   ieven = findall(Ω.even)
   Ne   = length(ieven)
   K    = Ω.K̂_G
   Klu  = _factorization(Ω, K)
   evenvec(û) = vcat(û[1][ieven], û[2][ieven])
-  H    = μ .* (Klu \ hcat(evenvec(psh((ones(shp), zeros(shp)), Ω)),
-                         evenvec(psh((zeros(shp), ones(shp)), Ω)),
-                         evenvec(psh((-y, x), Ω))))
+  function density(g)
+    ĝ1 = zeros(ComplexF64, shp); ĝ1[ieven] .= @view g[1:Ne]
+    ĝ2 = zeros(ComplexF64, shp); ĝ2[ieven] .= @view g[Ne+1:end]
+    return ipsh(ĝ1, Ω) ./ _weight(Ω), ipsh(ĝ2, Ω) ./ _weight(Ω)
+  end
+  to_w(g) = _weight(Ω) === Ω.w ? g : evenvec(psh(map(d -> d .* Ω.w, density(g)), Ω))
+  H    = μ .* reduce(hcat, [to_w(h) for h in eachcol(Klu \ hcat(evenvec(psh((ones(shp), zeros(shp)), Ω)),
+                                                              evenvec(psh((zeros(shp), ones(shp)), Ω)),
+                                                              evenvec(psh((-y, x), Ω))))])
 
   function precond!(result, v)
     f̃, rU = unpack(v)
@@ -424,13 +432,11 @@ function suspension_mobility_solve(xcm, θcm, uinf, uslip, F::Vector, Ω; eps=1e
 
     for i in 1 : N_body
       g  = Klu \ evenvec(f̃[i])
-      ĝ1 = zeros(ComplexF64, shp); ĝ1[ieven] .= @view g[1:Ne]
-      ĝ2 = zeros(ComplexF64, shp); ĝ2[ieven] .= @view g[Ne+1:end]
-      g1, g2 = ipsh(ĝ1, Ω) ./ Ω.w, ipsh(ĝ2, Ω) ./ Ω.w
+      g1, g2 = density(g)
       Bg = [integral(g1, Ω), integral(g2, Ω), integral(-y .* g1 .+ x .* g2, Ω)]
 
       R = M_mob \ (real.(rU[i]) .- μ .* Bg)
-      c = μ .* g .+ H * R
+      c = μ .* to_w(g) .+ H * R
 
       δ1 = zeros(ComplexF64, shp); δ1[ieven] .= @view c[1:Ne]
       δ2 = zeros(ComplexF64, shp); δ2[ieven] .= @view c[Ne+1:end]

@@ -15,7 +15,8 @@ What the method does not do, and where it needs care.
   ``M = 24`` and 1.6 GiB at ``M = 100``, growing like ``M^4`` in memory and at most ``M^5`` in build time (25 s at
   ``M = 100``). The build needs little more memory than these matrices (2.6 GiB at its peak at ``M = 100``). The LU
   factorization made by the first solve grows like ``M^6`` in time and needs as much memory again; `method=:gmres`
-  avoids it. The grid operators `Ω.K_S` and `Ω.K_G`, formed on access, are dense ``N \times N`` matrices (26 GB at
+  avoids it, and `hermitian=true` factors the operators in place by Cholesky (see
+  [Non-circular domains](@ref method-domains)). The grid operators `Ω.K_S` and `Ω.K_G`, formed on access, are dense ``N \times N`` matrices (26 GB at
   ``M = 100``). Ellipses should use `ellipse`, which is sparse and cheap.
 
 **Operators**
