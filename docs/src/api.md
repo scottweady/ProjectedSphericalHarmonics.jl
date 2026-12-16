@@ -11,6 +11,7 @@ Disk
 ellipse
 domain
 Domain
+surface
 ```
 
 ## Basis and transforms
@@ -99,6 +100,7 @@ lap
 stokes_mobility_matrix
 stokes_mobility_solve
 stokes_normal_mobility_matrix
+stokes_resistance_matrix
 ```
 
 ## Suspensions

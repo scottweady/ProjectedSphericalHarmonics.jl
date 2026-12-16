@@ -114,9 +114,14 @@ normal parts decouple on the plane: `(ux, uy)` is `𝒮_st((fx, fy), Ω; μ_bott
 
 The normal problem is not defined in a half-space or between two fluids (a normal force would
 deform the interface), so `μ_bottom` and `μ_top` are rejected here. Components may be numbers.
+
+On a curved surface (`surface`), the components do not decouple: `u` is the free-space Stokes single layer
+``\\frac{1}{8πμ}\\int_Γ (I/r + \\mathbf{r}\\mathbf{r}^T/r^3)\\, \\mathbf{f}\\, dA``, with `f` and `u` in the
+Cartesian components of ℝ³.
 """
 function 𝒮_st(f::NTuple{3,Any}, Ω; μ=1.0, μ_bottom=nothing, μ_top=nothing)
   _free_space_only(μ_bottom, μ_top)
+  _is_surface(Ω) && return _surface_𝒮_st(f, Ω; μ=μ)
   fx, fy, fz = (_as_field(c, Ω) for c in f)
   ux, uy = 𝒮_st((fx, fy), Ω; μ_bottom=μ, μ_top=μ)
   return ux, uy, 𝒮(fz, Ω) ./ (2μ)
@@ -128,10 +133,11 @@ end
 Inverse of `𝒮_st(f::NTuple{3}, Ω; μ)`: the force density `(fx, fy, fz)` that produces the
 velocity `u = (ux, uy, uz)` on `Ω` in free space (viscosity `μ`). The normal part is
 `fz = 2μ 𝒮⁻¹[uz]`; like the in-plane part, it has the ``1/w`` edge singularity. Components may be
-numbers.
+numbers. On a curved surface (`surface`), the inverse of the full 3×3 operator.
 """
 function 𝒮_st⁻¹(u::NTuple{3,Any}, Ω; μ=1.0, μ_bottom=nothing, μ_top=nothing)
   _free_space_only(μ_bottom, μ_top)
+  _is_surface(Ω) && return _surface_𝒮_st⁻¹(u, Ω; μ=μ)
   ux, uy, uz = (_as_field(c, Ω) for c in u)
   fx, fy = 𝒮_st⁻¹((ux, uy), Ω; μ_bottom=μ, μ_top=μ)
   return fx, fy, (2μ) .* 𝒮⁻¹(uz, Ω)

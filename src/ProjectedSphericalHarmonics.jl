@@ -42,8 +42,9 @@ include("domains/kernels/kernel_series.jl")
 include("domains/kernels/mapped_kernels.jl")
 include("domains/kernels/factored_transforms.jl")
 include("domains/ellipse.jl")
+include("domains/surface.jl")
 
-export domain, ellipse, Domain
+export domain, ellipse, Domain, surface, stokes_resistance_matrix
 
 """
 Spectral discretization

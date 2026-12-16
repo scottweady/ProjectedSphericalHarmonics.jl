@@ -19,4 +19,5 @@ end
   @testset "Close evaluation" include("test_close_eval.jl")
   @testset "Evaluation at points" include("test_eval.jl")
   @testset "Coefficient resizing" include("test_resize.jl")
+  @testset "Curved surfaces" include("test_surface.jl")
 end
