@@ -1,5 +1,6 @@
 using SpecialFunctions: ellipe, ellipk
 using LinearAlgebra: norm, Hermitian, isposdef
+using MultiFloats: Float32x2
 
 println("Testing domain operators...")
 
@@ -281,6 +282,12 @@ let t = 2π .* (0 : 255) ./ 256
   check("  pair kernel in Float64, :laplace and hermitian: ",
         max(relerr(domain(pinwheel.(t), 16; operators=:laplace, backend=PSH.KA.CPU()).K̂_S, Ωl.K̂_S),
             relerr(Matrix(domain(pinwheel.(t), 16; hermitian=true, backend=PSH.KA.CPU()).K̂_S), Matrix(Ωh.K̂_S))), 1e-12)
+  # in a double-word type of Float32 (MultiFloats' Float32x2, about 47 bits): near Float64
+  for (name, γ) in (("pinwheel", pinwheel), ("dumbbell", dumbbell))
+    Ω₀, Ω₃ = domain(γ.(t), 16), domain(γ.(t), 16; precision=Float32x2)
+    check("  pair kernel in Float32x2, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₃.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₃.K̂_G), blk(Ω₀.K̂_G))), 1e-12)
+  end
   @test_throws ArgumentError domain(pinwheel.(t), 8; precision=Float16)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, precision=Float32)
   @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)

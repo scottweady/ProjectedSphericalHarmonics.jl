@@ -86,10 +86,11 @@ Stokes operator `K̂_G` (and with it `𝒮_st`, `𝒮_st⁻¹` and the suspensio
 memory, four times that of `K̂_S`. `Ω.K̂_G` and `Ω.K_G` are then `nothing`.
 
 `precision` and `backend` (Winslow map only) choose how the kernels are evaluated: with either given, by one
-KernelAbstractions kernel per ring of sources (`_pair_kernel!`) in `precision` (`Float64` or `Float32`) on `backend`
-(a KernelAbstractions backend: `KernelAbstractions.CPU()`, the default, or a GPU's, such as `Metal.MetalBackend()`).
-The transforms and the operators stay in `Float64` on the CPU. In `Float32` the operators are accurate to about 1e-6
-(strongly deformed shapes, |μ| > 0.9: 1e-5), and capacitances to about 1e-7.
+KernelAbstractions kernel per ring of sources (`_pair_kernel!`) in `precision` on `backend` (a KernelAbstractions
+backend: `KernelAbstractions.CPU()`, the default, or a GPU's, such as `Metal.MetalBackend()`). `precision` is `Float64`,
+`Float32`, or a double-word type of `Float32` such as MultiFloats' `Float32x2`, for near-`Float64` accuracy on a GPU
+without `Float64`. The transforms and the operators stay in `Float64` on the CPU. In `Float32` the operators are
+accurate to about 1e-7 (capacitances to about 1e-8), in `Float32x2` to about 1e-13.
 
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
@@ -105,7 +106,8 @@ inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and us
 function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=false, operators::Symbol=:all,
                 precision::Type=Float64, backend=nothing)
   operators ∈ (:all, :laplace) || throw(ArgumentError("operators must be :all or :laplace, not :$operators"))
-  precision ∈ (Float64, Float32) || throw(ArgumentError("precision must be Float64 or Float32, not $precision"))
+  precision <: AbstractFloat && isbitstype(precision) && precision !== Float16 ||
+    throw(ArgumentError("precision must be Float64, Float32 or a double-word type such as Float32x2, not $precision"))
   γ = boundary_samples(γ)
   if map === :harmonic
     @warn "map = :harmonic is deprecated and has been removed: using the Winslow map (map = :winslow)" maxlog=1
