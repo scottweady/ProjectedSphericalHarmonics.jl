@@ -173,6 +173,83 @@ const _RECIP = [1 / (p - n + 1) for n = 1 : _NREC, p in (-0.5, -1.5, 0.5)]
   return H
 end
 
+# ---- The start of the recurrences ----------------------------------------------------------------------------------
+# Miller's start (Hₙ₊₁ = 0 at N) is wrong by O(1), and the recurrence has to run from far enough beyond the orders kept
+# for the error to decay: the other solution falls by s per step, but grows like (m/n)^{q - p} relative to the H (by
+# (m/n)² for H⁺), so N ≈ (κ + nmax)/2, up to 4 nmax for |μ| ≈ 0.95. Started from the ratio r = Hₙ₊₁/Hₙ at N instead,
+# with a relative error ε, the error at the orders n < N is about ε s^{N - n} (N/n)^{q - p}, weighted by |μ|ⁿ in the sums:
+#
+# * where |μ|^nmax is below the terms dropped (Kₚ < K), N = nmax + 2 and r₀ = (p - N)/(N + 1), the ratio at s = 0, with
+#   ε ≈ e² s/((1 - s) N²) < 1e-3 at an order whose weight is already below the drop;
+# * where the sums reach the order K (Kₚ = K, s ≥ s_c = e^{2 LK/(K - 1)}), N = K + 4 and r(s) from a Chebyshev series
+#   in t = √(1 - s) on [s_c, s_max] (`_StartTable`), accurate to the terms dropped.
+#
+# The table holds the three families' r at N: H⁰, H⁺, H⁻ (p = -1/2, -3/2, 1/2; q = -1/2, 1/2, -3/2)
+const _START_P = (-0.5, -1.5, 0.5)
+const _START_Q = (-0.5, 0.5, -1.5)
+
+# Whether the recurrences start so (or by Miller's algorithm only, as a reference)
+const _PAIR_START = Ref(true)
+
+# Hₙ₊₁/Hₙ at n = N for the family f, by Miller's algorithm in R from far enough that the start's error is below 1e-24
+# (in Float64 the rounding leaves about 1e-15, and a series fitted to such values about 1e-14: the table is made in
+# BigFloat of 128 bits)
+function _start_ratio(s::R, N::Int, f::Int) where R
+  p, q = R(_START_P[f]), R(_START_Q[f])
+  sf = Float64(s)
+  M = N + 20                                     # s^{M - N} (M/N)² < 1e-24
+  for _ = 1 : 4
+    sf > 0 && (M = N + 20 + ceil(Int, (log(1e-24) - 2log(M / N)) / log(sf)))
+  end
+  h₁, h₂ = one(R), zero(R)                       # w_m, w_{m+1}
+  for m = M : -1 : N + 1
+    h = ((m * (1 + s) - s * (p - q)) * h₁ + s * (m + 1 + q) * h₂) / (p - m + 1)
+    h₂, h₁ = h₁, h
+    if abs(h₁) > 1e100                           # (rescaled: only the ratio is kept)
+      h₁, h₂ = h₁ * R(1e-100), h₂ * R(1e-100)
+    end
+  end
+  return h₂ / h₁
+end
+
+# The ratios r(s) of the three families at N = K + 4 for s ∈ [sa, sb]: r - r₀ (about 1e-3; fitted to r itself, of size 1,
+# the rounding of the coefficients' sums would add up to 1e-14) as Chebyshev series in t = √(1 - s), mapped to
+# x = α t - β ∈ [-1, 1], truncated where the coefficients fall below tol. Empty (sa > sb) where no pair needs it
+struct _StartTable
+  N::Int
+  sa::Float64
+  sb::Float64
+  α::Float64
+  β::Float64
+  c::Matrix{Float64}                             # c[m + 1, f] of Tₘ(x) in r - r₀
+end
+
+function _StartTable(K::Int, LK::Float64, smax::Float64; tol=10exp(LK), d=64)
+  N = K + 4
+  sa = exp(2LK / (K - 1)) * (1 - 1e-3)           # (Kₚ = K from about here, with a margin for its rounding)
+  sb = isfinite(smax) ? smax + 1e-4 * (1 - smax) : NaN
+  isfinite(sb) && sb > sa && sb < 1 || return _StartTable(N, 2.0, -1.0, 0.0, 0.0, zeros(1, 3))
+  ta, tb = sqrt(1 - sb), sqrt(1 - sa)
+  θ = [π * (i + 0.5) / (d + 1) for i = 0 : d]
+  v = setprecision(BigFloat, 128) do
+    [Float64(_start_ratio(1 - (big(ta) + (tb - ta) * (1 + cos(θi)) / 2)^2, N, f) - (big(_START_P[f]) - N) / (N + 1))
+     for θi in θ, f = 1 : 3]
+  end
+  c = [(m == 0 ? 1 : 2) / (d + 1) * sum(v[i, f] * cos(m * θ[i]) for i = 1 : d + 1) for m = 0 : d, f = 1 : 3]
+  n = something(findlast(m -> maximum(abs, view(c, m, :)) > tol / 4, 1 : d + 1), 1)
+  return _StartTable(N, sa, sb, 2 / (tb - ta), (ta + tb) / (tb - ta), c[1 : n, :])
+end
+
+# The ratio at s from the table, r₀ + the series (in T, with t = √(1 - s) in T: the ratio needs the precision of T)
+@inline function _start_eval(c, n, α, β, s::T, f, r₀::T) where T
+  x = α * sqrt(one(T) - s) - β
+  b₁ = b₂ = zero(T)
+  @inbounds for m = n : oftype(n, -1) : oftype(n, 2)
+    b₁, b₂ = c[m, f] + (x + x) * b₁ - b₂, b₁
+  end
+  return @inbounds r₀ + (c[1, f] + x * b₁ - b₂)
+end
+
 
 # Σₘ cheb[h, m + 1] Tₘ(x) by Clenshaw's recurrence
 @inline function _chebval(cheb, h, d, x)

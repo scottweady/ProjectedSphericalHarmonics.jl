@@ -35,6 +35,7 @@ struct MappedKernels{T} <: _DomainKernels
   K::Int
   smax::Float64                         # the H are interpolated on s ∈ [0, smax]
   cheb::Matrix{Float64}                 # Chebyshev coefficients: cheb[h, d + 1] of degree d for H number h
+  start::_StartTable                    # the start of the recurrences where the orders kept reach K
 end
 
 # The disk operators of e^{2ikϕ}/|ζ - η| on the even modes, |k| ≤ Mₘ, which depend only on the grid: built once per
@@ -101,7 +102,7 @@ function MappedKernels(D, map, J, Y, dw, even; name="map")
   # e^{2ikθⱼ}, as the shift 2k of the order modulo Nθ (as `_circulants` gives it)
   phases = [cis(2π * mod(2k, Nθ) * (j - 1) / Nθ) for k = -K : K, j = 1 : Nθ]
   return MappedKernels(Nr, Nθ, ζ, map, J, ks, phases, shifts, Y, Vector{Float64}(dw), K, smax,
-                       _harmonic_chebyshev(K, smax))
+                       _harmonic_chebyshev(K, smax), _StartTable(K, _LOG2_KEEP / 2, smax))
 
 end
 
@@ -217,6 +218,30 @@ function _kernel_column!(kS, kN, g11, g12, g22, G::MappedKernels, q, ws, R::_Rin
   end
 end
 
+# The start of the recurrences of line j (`_StartTable`) for nf of the families (H⁰, H⁺, H⁻): N, and the values at
+# N, N + 1 in the columns 2f - 1, 2f of rec. (1, r₀) from N = nmax + 2 where the orders kept end before K; (1, r(s))
+# from N = K + 4 where they reach K (r₀ for the pairs of the line below the table, whose terms beyond Kₚ are dropped);
+# else (1, 0) from N of Miller's algorithm
+function _line_start!(rec, s, G::MappedKernels, Kₚ, κ, nmax, nf)
+  S, K, Nr = G.start, G.K, G.Nr
+  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  tab = Kₚ == K && S.sa <= S.sb
+  @inbounds for i = 1 : Nr
+    tab &= s[i] <= S.sb
+  end
+  on = _PAIR_START[] && (Kₚ < K || tab)
+  on && (N = tab ? K + 4 : nmax + 2)
+  nc = size(S.c, 1)
+  @inbounds for f = 1 : nf
+    r₀ = (_START_P[f] - N) / (N + 1)
+    for i = 1 : Nr
+      rec[i, 2f - 1] = 1.0
+      rec[i, 2f] = !on ? 0.0 : tab && s[i] >= S.sa ? _start_eval(S.c, nc, S.α, S.β, s[i], f, r₀) : r₀
+    end
+  end
+  return N
+end
+
 # The kernels on line j by the recurrence and sums vectorized over the radius
 function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_LineWork, j, Δ, J, Kₚ, κ)
   Nr, K = G.Nr, G.K
@@ -227,12 +252,9 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
   # The H of the orders up to n (H⁰, H⁺) and nmax (H⁻), by the three recurrences of `_recur_H!`, run from N
   n = min(K, Kₚ + 2)
   nmax = min(K + 1, Kₚ + 3)
-  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  N = _line_start!(rec, s, G, Kₚ, κ, nmax, 3)   # (x₁, x₂), (y₁, y₂), (z₁, z₂)
   R = _RECIP
   @inbounds begin
-    for c = 1 : 6, i = 1 : Nr
-      rec[i, c] = isodd(c) ? 1.0 : 0.0          # (x₁, x₂), (y₁, y₂), (z₁, z₂)
-    end
     for m = N : -1 : 1
       r₀, r₊, r₋ = R[m, 1], R[m, 2], R[m, 3]
       @simd ivdep for i = 1 : Nr
@@ -369,12 +391,9 @@ function _kernel_line_S!(kS, G::MappedKernels, T::_RingTable, lw::_LineWork, j, 
   rec, sums = lw.rec, lw.sums
   n = min(K, Kₚ + 2)
   nmax = min(K + 1, Kₚ + 3)
-  N = max(nmax + 2, cld(κ + nmax, 2) + 4)
+  N = _line_start!(rec, s, G, Kₚ, κ, nmax, 1)
   R = _RECIP
   @inbounds begin
-    for i = 1 : Nr
-      rec[i, 1], rec[i, 2] = 1.0, 0.0
-    end
     for m = N : -1 : 1
       r₀ = R[m, 1]
       @simd ivdep for i = 1 : Nr

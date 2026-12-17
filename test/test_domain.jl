@@ -266,6 +266,25 @@ let t = 2π .* (0 : 255) ./ 256
     end
     check("  H⁺, H⁻ normalized through H⁰: ", err, 1e-13)
   end
+  # The start of the recurrences: the ratios Hₙ₊₁/Hₙ of the table against Miller's algorithm in BigFloat, and the
+  # operators of the dumbbell (|μ| up to 0.95, the sums reaching K) against those started by Miller's algorithm only
+  let S = PSH._StartTable(32, log(1e-17), 0.9)
+    err = 0.0
+    for s in range(S.sa, S.sb, 9), f = 1 : 3
+      r = setprecision(() -> PSH._start_ratio(big(s), S.N, f), BigFloat, 128)
+      err = max(err, Float64(abs(PSH._start_eval(S.c, size(S.c, 1), S.α, S.β, s, f, (PSH._START_P[f] - S.N) / (S.N + 1)) / r - 1)))
+    end
+    check("  start of the recurrences, table vs BigFloat: ", err, 1e-15)
+    Ω₁ = domain(dumbbell.(t), 20)
+    Ω₀ = try
+      PSH._PAIR_START[] = false
+      domain(dumbbell.(t), 20)
+    finally
+      PSH._PAIR_START[] = true
+    end
+    check("  start of the recurrences, dumbbell K̂_S, K̂_G vs Miller's: ",
+          max(relerr(Ω₁.K̂_S, Ω₀.K̂_S), maximum(relerr(Ω₁.K̂_G[k], Ω₀.K̂_G[k]) for k in eachindex(Ω₀.K̂_G))), 1e-13)
+  end
   # The kernels pair by pair (`_pair_kernel!`, KernelAbstractions on the CPU): in Float64 the operators of the default
   # build, in Float32 to its rounding
   blk(A) = [A[1, 1] A[1, 2]; A[2, 1] A[2, 2]]

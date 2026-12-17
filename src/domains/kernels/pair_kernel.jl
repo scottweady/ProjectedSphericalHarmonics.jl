@@ -9,8 +9,9 @@
 #   of type T each (hi + lo), so that the differences of close points are exact (Sterbenz's lemma) in Float32 too.
 #   The cut of `_cut_split` is applied as in `_divdiff`.
 # * The H⁰, H⁺, H⁻ by the backward recurrence of `_recur_H!` (with the reciprocals computed on the fly, so with no
-#   limit on its length), fused with the sums over k by Horner's rule in descending k, which is the order of the
-#   recurrence: with ω = μ̄ e^{2iθⱼ} the phases of the tables enter through the base, and no arrays are needed.
+#   limit on its length), started from the ratios Hₙ₊₁/Hₙ of `_StartTable` just above the orders kept, and fused with
+#   the sums over k by Horner's rule in descending k, which is the order of the recurrence: with ω = μ̄ e^{2iθⱼ} the
+#   phases of the tables enter through the base, and no arrays are needed.
 # * H⁰ normalized by H⁰₀ = (2/π)K(s) from the arithmetic-geometric mean, and H⁺, H⁻ through H⁰ (`_plus_minus_scale`).
 #
 # The sums are truncated where |μ|^k falls below the rounding of T (`_pair_cutoffs`). In Float32 the result is
@@ -39,6 +40,13 @@ _pair_cutoffs(::Type{T}) where T = (u = 2.0^(-precision(T)); (log(u / 30), log(u
 
 # log of |μ|^m below which the steps m of a double-word kernel are made in its leading type (`_pair_kernel!`)
 const _PAIR_SWITCH = Ref(log(1e-8))
+
+# The start of the recurrences (`_StartTable`) in T as the kernel reads it: rows 1 : n the coefficients, row n + 1
+# (α, β, on), row n + 2 (sa, sb, 0)
+function _start_rows(::Type{T}, K, LK, smax) where T
+  S = _StartTable(K, Float64(LK), Float64(smax))
+  return T.([S.c; S.α S.β (_PAIR_START[] ? 1.0 : 0.0); S.sa S.sb 0.0])
+end
 
 # H⁰₀(s) = ₂F₁(1/2, 1/2; 1; s) = (2/π) K(s) = 1/AGM(1, √(1 - s)). The AGM converges quadratically: 8 steps reach
 # 1e-30 for s ≤ 0.9999 (a fixed count: no test against eps(T), and no divergence between work items)
@@ -109,7 +117,8 @@ end
 
 @kernel inbounds=true function _pair_kernel!(US, U11, U12, U22, @Const(zh), @Const(zl), @Const(hh), @Const(hl),
                                              @Const(gh), @Const(gl), @Const(ad), @Const(cd), @Const(ζ), @Const(J),
-                                             @Const(e1), @Const(C), i′::Int32, Nr::Int32, Nθ::Int32, K::Int32,
+                                             @Const(e1), @Const(C), @Const(rt), i′::Int32, Nr::Int32, Nθ::Int32,
+                                             K::Int32,
                                              m₀::L, m₁::L, LK::L, LR::L, LS::L, stokes::Bool) where L
   i, j, jp = @index(Global, NTuple)
   p = i + (j - 1) * Nr
@@ -159,6 +168,29 @@ end
   Nm = max(nmax + Int32(2), cld(κ + nmax, Int32(2)) + Int32(4))
   base = K + Int32(1)
 
+  # The start of the recurrences (`_StartTable`): the values at Nm, Nm + 1 are (1, r), with r the ratio at Nm of each
+  # family, r₀ = (p - Nm)/(Nm + 1) where the orders kept end before K (from Nm = nmax + 2), or that of the table where
+  # they reach K (from Nm = K + 4); else (1, 0) as by Miller's algorithm, from Nm above
+  nt = size(rt, 1) % Int32
+  rx = ry = rz = zero(T)
+  if rt[nt - Int32(1), 3] != zero(T)
+    tab = Kₚ == K && sl >= _lead(rt[nt, 1]) && sl <= _lead(rt[nt, 2])
+    if Kₚ < K || tab
+      Nm = tab ? K + Int32(4) : nmax + Int32(2)
+      mN = T(Float32(Nm))
+      dN = o / (mN + o)
+      rx, ry, rz = (-half - mN) * dN, (-three_half - mN) * dN, (half - mN) * dN
+      if tab
+        α, β, n = rt[nt - Int32(1), 1], rt[nt - Int32(1), 2], nt - Int32(2)
+        rx = _start_eval(rt, n, α, β, s, 1, rx)
+        if stokes
+          ry = _start_eval(rt, n, α, β, s, 2, ry)
+          rz = _start_eval(rt, n, α, β, s, 3, rz)
+        end
+      end
+    end
+  end
+
   # The recurrences of `_recur_H!` from Nm down (x: H⁰, y: H⁺, z: H⁻, unnormalized), and the Horner sums
   #   Sp = Σₙ xₙ ωⁿ C₊ₙ, Sm = Σₙ xₙ ω̄ⁿ C₋ₙ (n ≥ 0)                                  for s₀,
   #   A1 = Σₙ zₙ ω̄ⁿ⁻¹ C₁₋ₙ, A4 = Σₙ zₙ ωⁿ⁻¹ Cₙ₋₁ (n ≥ 1), A2, A3 the same with yₙ, Cₙ₊₁ (n ≥ 0)   for s₊, s₋
@@ -170,7 +202,7 @@ end
   ej = e1[j]                                    # e^{2iθⱼ}
   ω = conj(μ) * ej
   mT = T(Float32(Nm))
-  st = (o, zero(T), o, zero(T), o, zero(T), zc, zc, zc, zc, zc, zc, zc, zc, zc, zc, zero(T), zero(T), zero(T), zero(T),
+  st = (o, rx, o, ry, o, rz, zc, zc, zc, zc, zc, zc, zc, zc, zc, zc, zero(T), zero(T), zero(T), zero(T),
         zero(T), zero(T), zero(T), mT, o / (-half - mT), o / (half - mT))
   ms = Nm
   if T !== L && sl > L(1f-30)
@@ -215,7 +247,7 @@ end
 _pairs_dev(backend, x) = (y = KA.allocate(backend, eltype(x), size(x)); copyto!(y, x); y)
 _two_float(T, x) = (hi = Complex{T}.(x); (hi, Complex{T}.(x .- _c64.(hi))))
 
-struct _PairColumns{T, L, B, P, D}
+struct _PairColumns{T, L, B, P, D, D′}
   backend::B
   pts::P                                        # zh, zl, hh, hl, gh, gl, ad, cd, ζ, J, e1 on the device
   C::D                                          # the ring table C[i, k + K + 1, Δ], Complex{T}, on the device
@@ -228,6 +260,7 @@ struct _PairColumns{T, L, B, P, D}
   device::Bool                                  # transforms = :device
   host::Int                                     # columns per ring made on the host (device only): -1 balanced, or n
   tab::Any                                      # the ring tables made on the device (`_DeviceTables`), or nothing
+  rt::D′                                        # the start of the recurrences (`_start_rows`), on the device
 end
 
 function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=true, transforms=:device,
@@ -249,10 +282,11 @@ function _PairColumns(G::MappedKernels{_InverseDD}, ::Type{T}, backend; stokes=t
   # (all four are arguments of the kernel; without stokes the last three are not written, and one array serves)
   Ud = stokes ? [KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ) for _ = 1 : 4] :
        (U₁ = KA.allocate(backend, Complex{T}, Nr, Nθ, Nθ); U₀ = KA.allocate(backend, Complex{T}, 1, 1, 1); [U₁, U₀, U₀, U₀])
-  return _PairColumns{T, L, typeof(backend), typeof(pts), typeof(Ud[1])}(backend, pts,
+  rt = dev(_start_rows(T, K, _pair_cutoffs(T)[1], G.smax))
+  return _PairColumns{T, L, typeof(backend), typeof(pts), typeof(Ud[1]), typeof(rt)}(backend, pts,
     KA.allocate(backend, Complex{T}, Nr, 2K + 1, Nθ), zeros(Complex{T}, Nr, 2K + 1, Nθ), Ud,
     zeros(Complex{T}, device ? (0, 0, 0) : (Nr, Nθ, Nθ)), [zeros(ComplexF64, Nr, Nθ, Nθ) for _ = 1 : nU], L.(dd.cut),
-    stokes, device, host, device && host == 0 && tables === :device ? _DeviceTables(G, T, backend) : nothing)
+    stokes, device, host, device && host == 0 && tables === :device ? _DeviceTables(G, T, backend) : nothing, rt)
 end
 
 # ---- The ring tables on the device ------------------------------------------------------------------------------
@@ -342,8 +376,8 @@ function _launch_ring!(W::_PairColumns{T, L}, G::MappedKernels, i′, J=G.Nθ; u
   Nr, Nθ, K = G.Nr, G.Nθ, G.K
   upload && copyto!(W.C, W.Ch)
   LK, LR = _pair_cutoffs(T)
-  _pair_kernel!(W.backend)(W.Ud..., W.pts..., W.C, Int32(i′), Int32(Nr), Int32(Nθ), Int32(K), W.cut..., L(LK), L(LR),
-                           L(_PAIR_SWITCH[]), W.stokes; ndrange=(Nr, Nθ, J))
+  _pair_kernel!(W.backend)(W.Ud..., W.pts..., W.C, W.rt, Int32(i′), Int32(Nr), Int32(Nθ), Int32(K), W.cut..., L(LK),
+                           L(LR), L(_PAIR_SWITCH[]), W.stokes; ndrange=(Nr, Nθ, J))
   return W
 end
 
