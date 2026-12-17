@@ -1,5 +1,6 @@
 using SpecialFunctions: ellipe, ellipk
 using LinearAlgebra: norm, Hermitian, isposdef
+using MultiFloats: Float32x2
 
 println("Testing domain operators...")
 
@@ -265,6 +266,87 @@ let t = 2π .* (0 : 255) ./ 256
     end
     check("  H⁺, H⁻ normalized through H⁰: ", err, 1e-13)
   end
+  # The start of the recurrences: the ratios Hₙ₊₁/Hₙ of the table against Miller's algorithm in BigFloat, and the
+  # operators of the dumbbell (|μ| up to 0.95, the sums reaching K) against those started by Miller's algorithm only
+  let S = PSH._StartTable(32, log(1e-17), 0.9)
+    err = 0.0
+    for s in range(S.sa, S.sb, 9), f = 1 : 3
+      r = setprecision(() -> PSH._start_ratio(big(s), S.N, f), BigFloat, 128)
+      err = max(err, Float64(abs(PSH._start_eval(S.c, size(S.c, 1), S.α, S.β, s, f, (PSH._START_P[f] - S.N) / (S.N + 1)) / r - 1)))
+    end
+    check("  start of the recurrences, table vs BigFloat: ", err, 1e-15)
+    Ω₁ = domain(dumbbell.(t), 20)
+    Ω₀ = try
+      PSH._PAIR_START[] = false
+      domain(dumbbell.(t), 20)
+    finally
+      PSH._PAIR_START[] = true
+    end
+    check("  start of the recurrences, dumbbell K̂_S, K̂_G vs Miller's: ",
+          max(relerr(Ω₁.K̂_S, Ω₀.K̂_S), maximum(relerr(Ω₁.K̂_G[k], Ω₀.K̂_G[k]) for k in eachindex(Ω₀.K̂_G))), 1e-13)
+    # H⁺ from H⁰ upwards against its own backward recurrence
+    Ω₂ = try
+      PSH._HPLUS_UP[] = false
+      domain(dumbbell.(t), 20)
+    finally
+      PSH._HPLUS_UP[] = true
+    end
+    check("  H⁺ from H⁰, dumbbell K̂_G vs its recurrence: ",
+          maximum(relerr(Ω₁.K̂_G[k], Ω₂.K̂_G[k]) for k in eachindex(Ω₂.K̂_G)), 1e-12)
+  end
+  # The phases e^{2πi m/N} with the angle reduced exactly, for m up to 2K Nθ
+  let Nθ = 257
+    err = setprecision(BigFloat, 128) do
+      maximum(Float64(abs(PSH._cis_frac(2k * (j - 1), Nθ) - cispi(big(4) * k * (j - 1) / Nθ)))
+              for k = -128 : 128, j = 1 : Nθ)
+    end
+    check("  phases e^{2ikθⱼ} (M = 128): ", err, 4e-16)
+  end
+  # The kernels pair by pair (`_pair_kernel!`, KernelAbstractions on the CPU): in Float64 the operators of the default
+  # build, in Float32 to its rounding
+  blk(A) = [A[1, 1] A[1, 2]; A[2, 1] A[2, 2]]
+  for (name, γ) in (("pinwheel", pinwheel), ("dumbbell", dumbbell))
+    Ω₀ = domain(γ.(t), 20)
+    Ω₁, Ω₂ = domain(γ.(t), 20; backend=PSH.KA.CPU()), domain(γ.(t), 20; precision=Float32)
+    check("  pair kernel in Float64, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₁.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₁.K̂_G), blk(Ω₀.K̂_G))), 1e-12)
+    check("  pair kernel in Float32, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₂.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₂.K̂_G), blk(Ω₀.K̂_G))), 2e-6)
+    check("  pair kernel in Float32, $name capacitance: ", abs(cap(Ω₂) / cap(Ω₀) - 1), 2e-7)
+  end
+  Ωl, Ωh = domain(pinwheel.(t), 16; operators=:laplace), domain(pinwheel.(t), 16; hermitian=true)
+  check("  pair kernel in Float64, :laplace and hermitian: ",
+        max(relerr(domain(pinwheel.(t), 16; operators=:laplace, backend=PSH.KA.CPU()).K̂_S, Ωl.K̂_S),
+            relerr(Matrix(domain(pinwheel.(t), 16; hermitian=true, backend=PSH.KA.CPU()).K̂_S), Matrix(Ωh.K̂_S))), 1e-12)
+  # in a double-word type of Float32 (MultiFloats' Float32x2, about 47 bits): near Float64
+  for (name, γ) in (("pinwheel", pinwheel), ("dumbbell", dumbbell))
+    Ω₀, Ω₃ = domain(γ.(t), 16), domain(γ.(t), 16; precision=Float32x2)
+    check("  pair kernel in Float32x2, $name K̂_S, K̂_G vs default: ",
+          max(relerr(Ω₃.K̂_S, Ω₀.K̂_S), relerr(blk(Ω₃.K̂_G), blk(Ω₀.K̂_G))), 1e-12)
+  end
+  # the transforms on the device (`_domain_operators_device`, used on GPUs), here on the CPU backend
+  let γ = PSH.boundary_samples(dumbbell.(t)), Ω₀ = domain(γ, 16)
+    for (T, tol) in ((Float64, 1e-12), (Float32, 2e-6))
+      Ω = PSH._winslow_domain(γ, 16, 16; pairs=(T, PSH.KA.CPU()), transforms=:device)
+      check("  device transforms in $T (CPU backend), dumbbell K̂_S, K̂_G vs default: ",
+            max(relerr(Ω.K̂_S, Ω₀.K̂_S), relerr(blk(Ω.K̂_G), blk(Ω₀.K̂_G))), tol)
+    end
+    # some of the columns of each ring made on the host (`_host_columns!`): a fixed number, or balanced on the times
+    for (T, tol) in ((Float64, 1e-12), (Float32, 2e-6)), host in (5, :auto)
+      Ω = PSH._winslow_domain(γ, 16, 16; pairs=(T, PSH.KA.CPU()), transforms=:device, host_columns=host)
+      check("  host columns ($host) with device transforms in $T (CPU backend), dumbbell K̂_S, K̂_G vs default: ",
+            max(relerr(Ω.K̂_S, Ω₀.K̂_S), relerr(blk(Ω.K̂_G), blk(Ω₀.K̂_G))), tol)
+    end
+    let Ω = PSH._winslow_domain(γ, 16, 16; stokes=false, hermitian=true, pairs=(Float64, PSH.KA.CPU()),
+                                transforms=:device, host_columns=7),
+        Ωh = domain(γ, 16; operators=:laplace, hermitian=true)
+      check("  host columns, :laplace and hermitian, K̂_S vs default: ", relerr(Matrix(Ω.K̂_S), Matrix(Ωh.K̂_S)), 1e-12)
+    end
+    @test_throws ArgumentError PSH._winslow_domain(γ, 8, 8; pairs=(Float32, PSH.KA.CPU()), transforms=:host,
+                                                   host_columns=3)
+  end
+  @test_throws ArgumentError domain(pinwheel.(t), 8; precision=Float16)
+  @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, precision=Float32)
   @test_throws ArgumentError domain(pinwheel.(t), 8; operators=:stokes)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, operators=:laplace)
 

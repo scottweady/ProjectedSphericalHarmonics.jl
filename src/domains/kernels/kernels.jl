@@ -10,6 +10,14 @@
 
 const _Terms = Vector{Tuple{Vector{ComplexF64}, Array{ComplexF64, 3}}}
 
+# e^{2πi m/N} for integers m, N, with the angle reduced exactly first: cis(2π m/N) of an unreduced m carries the
+# rounding of its argument, eps · 2π m/N (3.6e-13 for the phases e^{2ikθⱼ} of M = 128, with m up to 2K Nθ)
+function _cis_frac(m::Integer, N::Integer)
+  r = mod(m, N)
+  2r > N && (r -= N)                            # r ∈ (-N/2, N/2]
+  return cispi(2r / N)
+end
+
 # The kernels of a mapped domain: each provides `_kernel_column!` (a column of the grid operators), a workspace
 # for it (`_workspace`, one per thread), and whether it has the hypersingular operator
 abstract type _DomainKernels end
@@ -33,7 +41,7 @@ function ConformalKernels(D, ζ, z, z′, Y, dw, even, odd)
   Nθ = size(Y, 3)
   function single(Ŝ, idx, κ)
     terms = _circulants(Ŝ, idx, Y, dw)
-    (length(terms) == 1 && terms[1][1] ≈ [cis(2π * κ * (j - 1) / Nθ) for j = 1 : Nθ]) ||
+    (length(terms) == 1 && terms[1][1] ≈ [_cis_frac(κ * (j - 1), Nθ) for j = 1 : Nθ]) ||
       error("expected an operator shifting the azimuthal order by $κ")
     return terms[1][2]
   end
@@ -43,7 +51,7 @@ function ConformalKernels(D, ζ, z, z′, Y, dw, even, odd)
                           single(sparse(Diagonal(D.K̂_S[even])), even, 0),
                           single(sparse(Diagonal(D.K̂_N[odd])), odd, 0),
                           single(Ê, even, 2), single(Ē, even, -2),
-                          [cis(4π * (j - 1) / Nθ) for j = 1 : Nθ])
+                          [_cis_frac(2(j - 1), Nθ) for j = 1 : Nθ])
 end
 
 Base.show(io::IO, G::_DomainKernels) =
@@ -197,8 +205,11 @@ const _RING_BATCH = 8
 # transformed and projected (rows of P K), and every `_RING_BATCH` rings the rows are transformed in the source angle
 # and added to the result, K̂[:, p′] += Σᵢ′ (P K)^[:, nm(p′), i′] Y[i′, p′]. The memory is that of the result and
 # O(N Mₘ), in place of the O(N²) of the grid tables and of P K whole. With stokes = false (mapped kernels only), only
-# K̂_S is made: the kernels of K_G are not summed, and their rows are neither kept nor transformed
-function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true)
+# K̂_S is made: the kernels of K_G are not summed, and their rows are neither kept nor transformed. With `columns` (a
+# `_PairColumns`), the columns of each ring are made by `_pair_kernel!`, in its precision and on its device, in place
+# of `_kernel_column!`
+function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, stokes::Bool=true, columns=nothing)
+  columns !== nothing && columns.device && return _domain_operators_device(G, Y, dw, even, columns; out, stokes)
 
   Nr, _, Nθ = size(Y)
   hyper = _has_hypersingular(G)
@@ -239,12 +250,17 @@ function _domain_operators(G::_DomainKernels, Y, dw, even, odd; out=nothing, sto
   for rings in Iterators.partition(1 : Nr, B)
     for (s, i′) in enumerate(rings)
       _ring_table!(R, G, i′)
+      columns === nothing || _ring_columns!(columns, G, R, i′)
       Threads.@threads for c in eachindex(chunks)
         ws, Ue, UN, bN, bG = bufs[c]
         for js in Iterators.partition(chunks[c], nb)
           for (b, j′) in enumerate(js)
             q = i′ + (j′ - 1) * Nr
-            if stokes
+            if columns !== nothing
+              for t in eachindex(Ue)
+                copyto!(view(Ue[t], :, :, b), view(columns.U[t], :, :, j′))
+              end
+            elseif stokes
               _kernel_column!(view(Ue[1], :, :, b), hyper ? view(UN, :, :, b) : bN, view(Ue[2], :, :, b),
                               view(Ue[3], :, :, b), view(Ue[4], :, :, b), G, q, ws, R)
             else
