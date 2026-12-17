@@ -10,6 +10,14 @@
 
 const _Terms = Vector{Tuple{Vector{ComplexF64}, Array{ComplexF64, 3}}}
 
+# e^{2πi m/N} for integers m, N, with the angle reduced exactly first: cis(2π m/N) of an unreduced m carries the
+# rounding of its argument, eps · 2π m/N (3.6e-13 for the phases e^{2ikθⱼ} of M = 128, with m up to 2K Nθ)
+function _cis_frac(m::Integer, N::Integer)
+  r = mod(m, N)
+  2r > N && (r -= N)                            # r ∈ (-N/2, N/2]
+  return cispi(2r / N)
+end
+
 # The kernels of a mapped domain: each provides `_kernel_column!` (a column of the grid operators), a workspace
 # for it (`_workspace`, one per thread), and whether it has the hypersingular operator
 abstract type _DomainKernels end
@@ -33,7 +41,7 @@ function ConformalKernels(D, ζ, z, z′, Y, dw, even, odd)
   Nθ = size(Y, 3)
   function single(Ŝ, idx, κ)
     terms = _circulants(Ŝ, idx, Y, dw)
-    (length(terms) == 1 && terms[1][1] ≈ [cis(2π * κ * (j - 1) / Nθ) for j = 1 : Nθ]) ||
+    (length(terms) == 1 && terms[1][1] ≈ [_cis_frac(κ * (j - 1), Nθ) for j = 1 : Nθ]) ||
       error("expected an operator shifting the azimuthal order by $κ")
     return terms[1][2]
   end
@@ -43,7 +51,7 @@ function ConformalKernels(D, ζ, z, z′, Y, dw, even, odd)
                           single(sparse(Diagonal(D.K̂_S[even])), even, 0),
                           single(sparse(Diagonal(D.K̂_N[odd])), odd, 0),
                           single(Ê, even, 2), single(Ē, even, -2),
-                          [cis(4π * (j - 1) / Nθ) for j = 1 : Nθ])
+                          [_cis_frac(2(j - 1), Nθ) for j = 1 : Nθ])
 end
 
 Base.show(io::IO, G::_DomainKernels) =

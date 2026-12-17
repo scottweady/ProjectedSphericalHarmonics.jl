@@ -191,6 +191,13 @@ const _START_Q = (-0.5, 0.5, -1.5)
 # Whether the recurrences start so (or by Miller's algorithm only, as a reference)
 const _PAIR_START = Ref(true)
 
+# H⁺ from H⁰ upwards, by H⁺₀ = H⁰₀ + 2s H⁰₁ ((2/π)(2E - K) with (2/π)E = H⁰₀ + s H⁰₁) and
+#   H⁺ₙ₊₁ = H⁰ₙ₊₁ + s H⁰ₙ₊₂ - H⁺ₙ
+# (from (1 + μ̄ e^{2iϕ}) g₊ = (e^{2iϕ} + μ) g₀), instead of its own backward recurrence: an error of that recurrence
+# reaches the order n as about s^{m - n} (m/n)² of its size at m, so its rounding leaves about eps/(1 - s)³ at the low
+# orders, while the step above neither grows nor decays an error (and H⁰'s recurrence has no such factor)
+const _HPLUS_UP = Ref(true)
+
 # Hₙ₊₁/Hₙ at n = N for the family f, by Miller's algorithm in R from far enough that the start's error is below 1e-24
 # (in Float64 the rounding leaves about 1e-15, and a series fitted to such values about 1e-14: the table is made in
 # BigFloat of 128 bits)

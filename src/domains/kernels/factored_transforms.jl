@@ -43,7 +43,7 @@ function _circulants(Ŝ::SparseMatrixCSC, idx, Y, dw)
       C[:, :, nm] .= (view(Y, :, :, nm′) * view(S, :, :, nm)) * (view(Y, :, :, nm)' .* transpose(dw))
     end
     bfft!(C, 3)
-    push!(terms, ([cis(2π * κ * (j - 1) / Nθ) for j = 1 : Nθ], C))
+    push!(terms, ([_cis_frac(κ * (j - 1), Nθ) for j = 1 : Nθ], C))
   end
   return terms
 

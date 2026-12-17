@@ -62,30 +62,29 @@ end
 # The steps m = m₁, m₁ - 1, …, m₂ of the recurrences and Horner sums of `_pair_kernel!`, in the arithmetic of R (the
 # kernel's T, or the leading type L for the first steps: see there), from and to the state st
 @inline function _pair_steps(::Type{R}, st, m₁, m₂, C, i, base, Δ, s::R, ω::Complex{R}, nmax, kk, stokes) where R
-  x₁, x₂, y₁, y₂, z₁, z₂, Sm, Sp, A1, A2, A3, A4, cur_p, cur_m, up_p, up_m, x₀, x1n, x2n, y₀, y1n, z1n, z2n, mT, rA, rB = st
+  x₁, x₂, Tp, Tm, z₁, z₂, Sm, Sp, A1, A2, A3, A4, cur_p, cur_m, up_p, up_m, x₀, x1n, x2n, z1n, z2n, mT, rB = st
   o, zc = one(R), zero(Complex{R})
-  half, three_half = R(0.5f0), R(1.5f0)
+  half = R(0.5f0)
+  three_half = R(1.5f0)
   ω̄ = conj(ω)
   s2 = s + s
   for m = m₁ : Int32(-1) : m₂
-    rC = o / (three_half - mT)                  # for H⁻ (p = 1/2) at m; for H⁺ at m - 1, H⁰ at m - 1
+    rC = o / (three_half - mT)                  # for H⁻ (p = 1/2) at m; for H⁰ at m - 1
     a = mT * (o + s)
     x = (a * x₁ + (s * (mT + half)) * x₂) * rB
     x₂, x₁ = x₁, x
     if stokes
-      y = ((a + s2) * y₁ + (s * (mT + three_half)) * y₂) * rA
       z = ((a - s2) * z₁ + (s * (mT - half)) * z₂) * rC
-      y₂, y₁ = y₁, y
       z₂, z₁ = z₁, z
     else
-      y = z = zero(R)
+      z = zero(R)
     end
-    rA, rB = rB, rC
+    rB = rC
     mT -= o
-    n = m - Int32(1)                            # x, y, z are now the order n
+    n = m - Int32(1)                            # x, z are now the order n
     n == Int32(2) && (x2n = x; z2n = z)
-    n == Int32(1) && (x1n = x; y1n = y; z1n = z)
-    n == Int32(0) && (x₀ = x; y₀ = y)
+    n == Int32(1) && (x1n = x; z1n = z)
+    n == Int32(0) && (x₀ = x)
     if n <= nmax
       lo_p = lo_m = zc
       if n >= Int32(1)
@@ -101,15 +100,22 @@ end
         Sp = Sp * ω + x * cur_p
       end
       if stokes && n <= kk - Int32(1)
-        A2 = A2 * ω + y * up_p
-        A3 = A3 * ω̄ + y * up_m
+        # H⁺ from H⁰ upwards (`_HPLUS_UP`), as suffix sums: with aₙ = ωⁿ C₁₊ₙ,
+        #   Σₙ H⁺ₙ aₙ = H⁺₀ T₀ + ω Σⱼ ωʲ (H⁰ⱼ₊₁ + s H⁰ⱼ₊₂) Tⱼ₊₁,   Tₙ = C₁₊ₙ - ω Tₙ₊₁,
+        # the second sum by Horner's rule in A2 (and the same with ω̄, C₋₁₋ₙ for A3)
+        Tp = up_p - ω * Tp
+        Tm = up_m - ω̄ * Tm
+        if n >= Int32(1)
+          D = x₁ + s * x₂                       # H⁰ₙ + s H⁰ₙ₊₁ (unnormalized)
+          A2 = A2 * ω + D * Tp
+          A3 = A3 * ω̄ + D * Tm
+        end
       end
       up_p, up_m = cur_p, cur_m
       cur_p, cur_m = lo_p, lo_m
     end
   end
-  return (x₁, x₂, y₁, y₂, z₁, z₂, Sm, Sp, A1, A2, A3, A4, cur_p, cur_m, up_p, up_m, x₀, x1n, x2n, y₀, y1n, z1n, z2n,
-          mT, rA, rB)
+  return (x₁, x₂, Tp, Tm, z₁, z₂, Sm, Sp, A1, A2, A3, A4, cur_p, cur_m, up_p, up_m, x₀, x1n, x2n, z1n, z2n, mT, rB)
 end
 
 # The state of `_pair_steps` in another type
@@ -172,28 +178,25 @@ end
   # family, r₀ = (p - Nm)/(Nm + 1) where the orders kept end before K (from Nm = nmax + 2), or that of the table where
   # they reach K (from Nm = K + 4); else (1, 0) as by Miller's algorithm, from Nm above
   nt = size(rt, 1) % Int32
-  rx = ry = rz = zero(T)
+  rx = rz = zero(T)                             # (H⁰, H⁻; H⁺ comes from H⁰)
   if rt[nt - Int32(1), 3] != zero(T)
     tab = Kₚ == K && sl >= _lead(rt[nt, 1]) && sl <= _lead(rt[nt, 2])
     if Kₚ < K || tab
       Nm = tab ? K + Int32(4) : nmax + Int32(2)
       mN = T(Float32(Nm))
       dN = o / (mN + o)
-      rx, ry, rz = (-half - mN) * dN, (-three_half - mN) * dN, (half - mN) * dN
+      rx, rz = (-half - mN) * dN, (half - mN) * dN
       if tab
         α, β, n = rt[nt - Int32(1), 1], rt[nt - Int32(1), 2], nt - Int32(2)
         rx = _start_eval(rt, n, α, β, s, 1, rx)
-        if stokes
-          ry = _start_eval(rt, n, α, β, s, 2, ry)
-          rz = _start_eval(rt, n, α, β, s, 3, rz)
-        end
+        stokes && (rz = _start_eval(rt, n, α, β, s, 3, rz))
       end
     end
   end
 
-  # The recurrences of `_recur_H!` from Nm down (x: H⁰, y: H⁺, z: H⁻, unnormalized), and the Horner sums
+  # The recurrences of `_recur_H!` from Nm down (x: H⁰, z: H⁻, unnormalized; H⁺ from H⁰), and the Horner sums
   #   Sp = Σₙ xₙ ωⁿ C₊ₙ, Sm = Σₙ xₙ ω̄ⁿ C₋ₙ (n ≥ 0)                                  for s₀,
-  #   A1 = Σₙ zₙ ω̄ⁿ⁻¹ C₁₋ₙ, A4 = Σₙ zₙ ωⁿ⁻¹ Cₙ₋₁ (n ≥ 1), A2, A3 the same with yₙ, Cₙ₊₁ (n ≥ 0)   for s₊, s₋
+  #   A1 = Σₙ zₙ ω̄ⁿ⁻¹ C₁₋ₙ, A4 = Σₙ zₙ ωⁿ⁻¹ Cₙ₋₁ (n ≥ 1), and those of H⁺ₙ, Cₙ₊₁ (n ≥ 0; see `_pair_steps`)   for s₊, s₋
   # (`_pair_steps`; the index m also as mT in T, counted down, for its arithmetic). With a double-word T, the steps
   # m > ms are made in L: a rounding of L at the step m reaches the sums scaled by about |μ|^m (the Horner terms of the
   # orders n ≥ m, and the part of the recurrences that is not their own solution, which falls by |μ|² per step), so
@@ -202,8 +205,8 @@ end
   ej = e1[j]                                    # e^{2iθⱼ}
   ω = conj(μ) * ej
   mT = T(Float32(Nm))
-  st = (o, rx, o, ry, o, rz, zc, zc, zc, zc, zc, zc, zc, zc, zc, zc, zero(T), zero(T), zero(T), zero(T),
-        zero(T), zero(T), zero(T), mT, o / (-half - mT), o / (half - mT))
+  st = (o, rx, zc, zc, o, rz, zc, zc, zc, zc, zc, zc, zc, zc, zc, zc, zero(T), zero(T), zero(T), zero(T), zero(T), mT,
+        o / (half - mT))
   ms = Nm
   if T !== L && sl > L(1f-30)
     # (|μ|^ms = e^LS; an earlier switch in the start of the recurrences, above nmax, costs the Stokes kernels digits)
@@ -212,25 +215,24 @@ end
   if ms < Nm
     stL = _pair_steps(L, _pair_state(L, st), Nm, ms + Int32(1), C, i, base, Δ, L(s), Complex{L}(ω), nmax, kk, stokes)
     # in T: the sums and recurrences as they are, but the reciprocals and the table entries of the next steps exact
-    x₁, x₂, y₁, y₂, z₁, z₂, Sm, Sp, A1, A2, A3, A4, _, _, _, _, x₀, x1n, x2n, y₀, y1n, z1n, z2n, _, _, _ =
-      _pair_state(T, stL)
+    x₁, x₂, Tp, Tm, z₁, z₂, Sm, Sp, A1, A2, A3, A4, _, _, _, _, x₀, x1n, x2n, z1n, z2n, _, _ = _pair_state(T, stL)
     mT = T(Float32(ms))
     tab(k, n) = n >= Int32(1) && n <= nmax ? C[i, base + k, Δ] : zc       # (as read at the order n)
-    st = (x₁, x₂, y₁, y₂, z₁, z₂, Sm, Sp, A1, A2, A3, A4, tab(ms - Int32(1), ms), tab(Int32(1) - ms, ms),
-          tab(ms, ms + Int32(1)), tab(-ms, ms + Int32(1)), x₀, x1n, x2n, y₀, y1n, z1n, z2n, mT, o / (-half - mT),
-          o / (half - mT))
+    st = (x₁, x₂, Tp, Tm, z₁, z₂, Sm, Sp, A1, A2, A3, A4, tab(ms - Int32(1), ms), tab(Int32(1) - ms, ms),
+          tab(ms, ms + Int32(1)), tab(-ms, ms + Int32(1)), x₀, x1n, x2n, z1n, z2n, mT, o / (half - mT))
   end
   st = _pair_steps(T, st, ms, Int32(1), C, i, base, Δ, s, ω, nmax, kk, stokes)
-  _, _, _, _, _, _, Sm, Sp, A1, A2, A3, A4, _, _, up_p, _, x₀, x1n, x2n, y₀, y1n, z1n, z2n, _, _, _ = st
+  _, _, Tp, Tm, _, _, Sm, Sp, A1, A2, A3, A4, _, _, up_p, _, x₀, x1n, _, z1n, z2n, _, _ = st
 
   c₀ = _agm_H0(s) / x₀
   h = J[q] / sqrt(P²)
   k₀ = h * (c₀ * (Sm + Sp - x₀ * up_p))         # the k = 0 term is in both sums
   US[i, j, jp] = k₀
   if stokes
-    c₊, c₋ = _plus_minus_scale(c₀, s, x₀, x1n, x2n, y₀, y1n, z1n, z2n)
-    s₊ = c₋ * μ * A1 + c₊ * ej * A2
-    s₋ = c₊ * conj(ej) * A3 + c₋ * conj(μ) * A4
+    c₋ = c₀ * (x₀ + x1n) / (z1n + s * z2n)       # (`_plus_minus_scale`)
+    hp = x₀ + (s + s) * x1n                       # H⁺₀/c₀ = (H⁰₀ + 2s H⁰₁)/c₀
+    s₊ = c₋ * μ * A1 + c₀ * ej * (hp * Tp + ω * A2)
+    s₋ = c₀ * conj(ej) * (hp * Tm + conj(ω) * A3) + c₋ * conj(μ) * A4
     P̂² = P * P / P²
     e, ē = h * P̂² * s₊, h * conj(P̂²) * s₋
     quarter = T(0.25f0)

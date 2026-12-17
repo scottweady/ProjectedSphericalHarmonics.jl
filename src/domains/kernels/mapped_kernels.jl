@@ -100,7 +100,7 @@ function MappedKernels(D, map, J, Y, dw, even; name="map")
   ks, shifts = _harmonic_shifts(D, even)
   K = Mₘ = D.Mₘ
   # e^{2ikθⱼ}, as the shift 2k of the order modulo Nθ (as `_circulants` gives it)
-  phases = [cis(2π * mod(2k, Nθ) * (j - 1) / Nθ) for k = -K : K, j = 1 : Nθ]
+  phases = [_cis_frac(2k * (j - 1), Nθ) for k = -K : K, j = 1 : Nθ]
   return MappedKernels(Nr, Nθ, ζ, map, J, ks, phases, shifts, Y, Vector{Float64}(dw), K, smax,
                        _harmonic_chebyshev(K, smax), _StartTable(K, _LOG2_KEEP / 2, smax))
 
@@ -155,8 +155,8 @@ _workspace(G::MappedKernels) = (zeros(_nH(G.K)), zeros(3(G.K + _NPOW + 10)), zer
                                 _map_workspace(G.map), _LineWork(G.Nr, G.K))
 
 # Buffers of `_kernel_column!` for one radial line of targets: the pairs' P, |μ|², μ, the three recurrences (x, y, z
-# for H⁰, H⁺, H⁻; two values each), the H (W⁰[i, n + 1] = H⁰ₙ, W⁺[i, n + 1] = H⁺ₙ, W⁻[i, n + 1] = H⁻ₙ), the powers
-# μⁿ (real and imaginary parts, Πr[i, n + 1]) and the sums s₀, s₊, s₋
+# for H⁰, H⁺, H⁻; two values each), the H (W⁰[i, n + 1] = H⁰ₙ, W⁺[i, n + 1] = H⁺ₙ, W⁻[i, n + 1] = H⁻ₙ) and the six
+# Horner sums of `_kernel_line!` (real and imaginary parts)
 struct _LineWork
   P::Vector{ComplexF64}
   s::Vector{Float64}
@@ -166,12 +166,10 @@ struct _LineWork
   W⁰::Matrix{Float64}
   W⁺::Matrix{Float64}
   W⁻::Matrix{Float64}
-  Πr::Matrix{Float64}
-  Πi::Matrix{Float64}
   sums::Matrix{Float64}
 end
 _LineWork(Nr, K) = _LineWork(zeros(ComplexF64, Nr), zeros(Nr), zeros(Nr), zeros(Nr), zeros(Nr, 6),
-                             (zeros(Nr, K + 3) for _ = 1 : 5)..., zeros(Nr, 6))
+                             (zeros(Nr, K + 3) for _ = 1 : 3)..., zeros(Nr, 12))
 _has_hypersingular(::MappedKernels) = false
 
 # Column q (a source point) of the grid operators K_S, K_G[1, 1], K_G[1, 2], K_G[2, 2] (kN is not written). The sums
@@ -246,26 +244,39 @@ end
 function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_LineWork, j, Δ, J, Kₚ, κ)
   Nr, K = G.Nr, G.K
   s, μr, μi = lw.s, lw.μr, lw.μi
-  W⁰, W⁺, W⁻, Πr, Πi = lw.W⁰, lw.W⁺, lw.W⁻, lw.Πr, lw.Πi
+  W⁰, W⁺, W⁻ = lw.W⁰, lw.W⁺, lw.W⁻
   rec, sums = lw.rec, lw.sums
 
-  # The H of the orders up to n (H⁰, H⁺) and nmax (H⁻), by the three recurrences of `_recur_H!`, run from N
+  # The H of the orders up to n (H⁰, H⁺) and nmax (H⁻), by the recurrences of `_recur_H!` for H⁰, H⁻, run from N,
+  # and H⁺ from H⁰ (below)
   n = min(K, Kₚ + 2)
   nmax = min(K + 1, Kₚ + 3)
+  up = _HPLUS_UP[]
   N = _line_start!(rec, s, G, Kₚ, κ, nmax, 3)   # (x₁, x₂), (y₁, y₂), (z₁, z₂)
   R = _RECIP
   @inbounds begin
     for m = N : -1 : 1
       r₀, r₊, r₋ = R[m, 1], R[m, 2], R[m, 3]
-      @simd ivdep for i = 1 : Nr
-        sᵢ = s[i]
-        a = m * (1 + sᵢ)
-        x = (a * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
-        y = ((a + 2sᵢ) * rec[i, 3] + (sᵢ * (m + 1.5)) * rec[i, 4]) * r₊
-        z = ((a - 2sᵢ) * rec[i, 5] + (sᵢ * (m - 0.5)) * rec[i, 6]) * r₋
-        rec[i, 2] = rec[i, 1]; rec[i, 1] = x
-        rec[i, 4] = rec[i, 3]; rec[i, 3] = y
-        rec[i, 6] = rec[i, 5]; rec[i, 5] = z
+      if up
+        @simd ivdep for i = 1 : Nr
+          sᵢ = s[i]
+          a = m * (1 + sᵢ)
+          x = (a * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
+          z = ((a - 2sᵢ) * rec[i, 5] + (sᵢ * (m - 0.5)) * rec[i, 6]) * r₋
+          rec[i, 2] = rec[i, 1]; rec[i, 1] = x
+          rec[i, 6] = rec[i, 5]; rec[i, 5] = z
+        end
+      else
+        @simd ivdep for i = 1 : Nr
+          sᵢ = s[i]
+          a = m * (1 + sᵢ)
+          x = (a * rec[i, 1] + (sᵢ * (m + 0.5)) * rec[i, 2]) * r₀
+          y = ((a + 2sᵢ) * rec[i, 3] + (sᵢ * (m + 1.5)) * rec[i, 4]) * r₊
+          z = ((a - 2sᵢ) * rec[i, 5] + (sᵢ * (m - 0.5)) * rec[i, 6]) * r₋
+          rec[i, 2] = rec[i, 1]; rec[i, 1] = x
+          rec[i, 4] = rec[i, 3]; rec[i, 3] = y
+          rec[i, 6] = rec[i, 5]; rec[i, 5] = z
+        end
       end
       if m - 1 <= nmax
         @simd ivdep for i = 1 : Nr
@@ -273,24 +284,11 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
         end
       end
     end
-    # Normalized by H⁰₀ from its power series, or, where that converges too slowly (|μ|^κ is below rounding only for
-    # κ > 2_NPOW), from its Chebyshev series. H⁺ and H⁻ are normalized through H⁰ (`_plus_minus_scale`), not by
-    # H⁺₀ = H⁻₀, which vanishes near |μ| = 0.91
-    if κ <= 2_NPOW
-      Jₛ = min(_NPOW, cld(κ, 2) + 1)
-      A, _ = _H0COEF
-      @simd ivdep for i = 1 : Nr
-        h0 = 0.0
-        for t = Jₛ : -1 : 0
-          h0 = muladd(h0, s[i], A[t + 1])
-        end
-        rec[i, 1] = h0 / W⁰[i, 1]
-      end
-    else
-      cheb, d = G.cheb, size(G.cheb, 2)
-      for i = 1 : Nr
-        rec[i, 1] = _chebval(cheb, 1, d, 2s[i] / G.smax - 1) / W⁰[i, 1]
-      end
+    # Normalized by H⁰₀ = (2/π)K(s) from the arithmetic-geometric mean (`_agm_H0`, to rounding for every s; the
+    # Chebyshev series on [0, smax] of the lines with κ > 2_NPOW gave it to only 1e-14 at small s). H⁺ and H⁻ are
+    # normalized through H⁰ (`_plus_minus_scale`), not by H⁺₀ = H⁻₀, which vanishes near |μ| = 0.91
+    @simd ivdep for i = 1 : Nr
+      rec[i, 1] = _agm_H0(s[i]) / W⁰[i, 1]
     end
     @simd ivdep for i = 1 : Nr
       rec[i, 3], rec[i, 5] = _plus_minus_scale(rec[i, 1], s[i], W⁰[i, 1], W⁰[i, 2], W⁰[i, 3],
@@ -301,9 +299,21 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
         W⁰[i, t] *= rec[i, 1]
       end
     end
-    for t = 1 : n
+    if up
+      # H⁺ from H⁰ upwards: H⁺₀ = H⁰₀ + 2s H⁰₁ and H⁺ₙ₊₁ = H⁰ₙ₊₁ + s H⁰ₙ₊₂ - H⁺ₙ (`_hplus_up`)
       @simd ivdep for i = 1 : Nr
-        W⁺[i, t] *= rec[i, 3]
+        W⁺[i, 1] = W⁰[i, 1] + 2s[i] * W⁰[i, 2]
+      end
+      for t = 1 : n - 1
+        @simd ivdep for i = 1 : Nr
+          W⁺[i, t + 1] = (W⁰[i, t + 1] + s[i] * W⁰[i, t + 2]) - W⁺[i, t]
+        end
+      end
+    else
+      for t = 1 : n
+        @simd ivdep for i = 1 : Nr
+          W⁺[i, t] *= rec[i, 3]
+        end
       end
     end
     for t = 2 : nmax + 1
@@ -312,57 +322,67 @@ function _kernel_line!(kS, g11, g12, g22, G::MappedKernels, T::_RingTable, lw::_
       end
     end
 
-    # The powers μⁿ, n ≤ kk + 1
+    # The sums over k by Horner's rule in μ or μ̄, in descending k (as `_pair_kernel!`; with the powers μᵏ formed and the
+    # terms added in ascending k, each term carries a rounding of about k eps of its own size, which the cancellation
+    # between the terms of the pairs close to the diagonal leaves standing: 4e-14 of K_S where |μ| ≈ 0.95). With
+    # a∓ₖ = e^{∓2ikθ} C∓ₖ (a±₀ = e^{0} C₀):
+    #   U = Σₖ μᵏ H⁰ₖ a₋ₖ,  V = Σₖ μ̄ᵏ H⁰ₖ a₊ₖ (k ≥ 1),  B₋ = Σₖ μᵏ H⁻ₖ₊₁ a₋ₖ,  B₊ = Σₖ μ̄ᵏ H⁻ₖ₊₁ a₊ₖ,
+    #   G₋ = Σₖ μᵏ⁻¹ H⁺ₖ₋₁ a₋ₖ,  G₊ = Σₖ μ̄ᵏ⁻¹ H⁺ₖ₋₁ a₊ₖ (k ≥ 1),
+    # and s₀ = U + V, s₊ = μ B₋ + G₊, s₋ = G₋ + μ̄ B₊
     kk = min(K, Kₚ + 1)
-    @simd ivdep for i = 1 : Nr
-      Πr[i, 1], Πi[i, 1] = 1.0, 0.0
-    end
-    for t = 2 : kk + 2
+    Cr, Ci = T.Cr, T.Ci
+    for c = 1 : 12
       @simd ivdep for i = 1 : Nr
-        Πr[i, t] = Πr[i, t - 1] * μr[i] - Πi[i, t - 1] * μi[i]
-        Πi[i, t] = Πr[i, t - 1] * μi[i] + Πi[i, t - 1] * μr[i]
+        sums[i, c] = 0.0
       end
     end
-
-    # k = 0: s₀ = H⁰₀ a, s₊ = μ H⁻₁ a, s₋ = μ̄ H⁻₁ a, with a = e^{0} C₀
-    Cr, Ci = T.Cr, T.Ci
-    pr, pi = reim(G.phases[K + 1, j])
-    @simd ivdep for i = 1 : Nr
-      cr, ci = Cr[i, K + 1, Δ], Ci[i, K + 1, Δ]
-      ar, ai = pr * cr - pi * ci, pr * ci + pi * cr
-      h = W⁻[i, 2]
-      br, bi = h * μr[i], h * μi[i]
-      sums[i, 1] = W⁰[i, 1] * ar
-      sums[i, 2] = W⁰[i, 1] * ai
-      sums[i, 3] = br * ar - bi * ai
-      sums[i, 4] = br * ai + bi * ar
-      sums[i, 5] = br * ar + bi * ai
-      sums[i, 6] = br * ai - bi * ar
-    end
-    # The pairs ±k: with α = μᵏ H⁰ₖ, β = μᵏ⁺¹ H⁻ₖ₊₁, γ = μᵏ⁻¹ H⁺ₖ₋₁ and a∓ = e^{∓2ikθ} C∓ₖ,
-    #   s₀ += α a₋ + ᾱ a₊,  s₊ += β a₋ + γ̄ a₊,  s₋ += γ a₋ + β̄ a₊
-    for k = 1 : kk
+    for k = kk : -1 : 0
       mr, mi = reim(G.phases[K + 1 - k, j])
       qr, qi = reim(G.phases[K + 1 + k, j])
       @simd ivdep for i = 1 : Nr
+        ur, ui = μr[i], μi[i]
         c₋r, c₋i = Cr[i, K + 1 - k, Δ], Ci[i, K + 1 - k, Δ]
         c₊r, c₊i = Cr[i, K + 1 + k, Δ], Ci[i, K + 1 + k, Δ]
         a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
         a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
-        h⁰, h⁻, h⁺ = W⁰[i, k + 1], W⁻[i, k + 2], W⁺[i, k]
-        αr, αi = h⁰ * Πr[i, k + 1], h⁰ * Πi[i, k + 1]
-        βr, βi = h⁻ * Πr[i, k + 2], h⁻ * Πi[i, k + 2]
-        γr, γi = h⁺ * Πr[i, k], h⁺ * Πi[i, k]
-        # α a₋ + ᾱ a₊
-        sums[i, 1] += (αr * a₋r - αi * a₋i) + (αr * a₊r + αi * a₊i)
-        sums[i, 2] += (αr * a₋i + αi * a₋r) + (αr * a₊i - αi * a₊r)
-        # β a₋ + γ̄ a₊
-        sums[i, 3] += (βr * a₋r - βi * a₋i) + (γr * a₊r + γi * a₊i)
-        sums[i, 4] += (βr * a₋i + βi * a₋r) + (γr * a₊i - γi * a₊r)
-        # γ a₋ + β̄ a₊
-        sums[i, 5] += (γr * a₋r - γi * a₋i) + (βr * a₊r + βi * a₊i)
-        sums[i, 6] += (γr * a₋i + γi * a₋r) + (βr * a₊i - βi * a₊r)
+        h⁰, h⁻ = W⁰[i, k + 1], W⁻[i, k + 2]
+        # U, B₋ (in μ), V, B₊ (in μ̄)
+        x, y = sums[i, 1], sums[i, 2]
+        sums[i, 1], sums[i, 2] = x * ur - y * ui + h⁰ * a₋r, x * ui + y * ur + h⁰ * a₋i
+        x, y = sums[i, 5], sums[i, 6]
+        sums[i, 5], sums[i, 6] = x * ur - y * ui + h⁻ * a₋r, x * ui + y * ur + h⁻ * a₋i
+        h⁰ = k >= 1 ? h⁰ : 0.0
+        x, y = sums[i, 3], sums[i, 4]
+        sums[i, 3], sums[i, 4] = x * ur + y * ui + h⁰ * a₊r, -x * ui + y * ur + h⁰ * a₊i
+        x, y = sums[i, 7], sums[i, 8]
+        sums[i, 7], sums[i, 8] = x * ur + y * ui + h⁻ * a₊r, -x * ui + y * ur + h⁻ * a₊i
       end
+      k >= 1 || break
+      @simd ivdep for i = 1 : Nr
+        ur, ui = μr[i], μi[i]
+        c₋r, c₋i = Cr[i, K + 1 - k, Δ], Ci[i, K + 1 - k, Δ]
+        c₊r, c₊i = Cr[i, K + 1 + k, Δ], Ci[i, K + 1 + k, Δ]
+        a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
+        a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
+        h⁺ = W⁺[i, k]
+        # G₋ (in μ), G₊ (in μ̄), of the powers k - 1: their last step is k = 1
+        x, y = sums[i, 9], sums[i, 10]
+        sums[i, 9], sums[i, 10] = x * ur - y * ui + h⁺ * a₋r, x * ui + y * ur + h⁺ * a₋i
+        x, y = sums[i, 11], sums[i, 12]
+        sums[i, 11], sums[i, 12] = x * ur + y * ui + h⁺ * a₊r, -x * ui + y * ur + h⁺ * a₊i
+      end
+    end
+    @simd ivdep for i = 1 : Nr
+      ur, ui = μr[i], μi[i]
+      x, y = sums[i, 3], sums[i, 4]
+      sums[i, 3], sums[i, 4] = x + sums[i, 1], y + sums[i, 2]                     # s₀ = U + V
+      x, y = sums[i, 5], sums[i, 6]
+      b₋r, b₋i = x * ur - y * ui, x * ui + y * ur                                   # μ B₋
+      x, y = sums[i, 7], sums[i, 8]
+      b₊r, b₊i = x * ur + y * ui, -x * ui + y * ur                                  # μ̄ B₊
+      sums[i, 1], sums[i, 2] = sums[i, 3], sums[i, 4]
+      sums[i, 3], sums[i, 4] = b₋r + sums[i, 11], b₋i + sums[i, 12]               # s₊
+      sums[i, 5], sums[i, 6] = sums[i, 9] + b₊r, sums[i, 10] + b₊i                # s₋
     end
 
     for i = 1 : Nr
@@ -387,7 +407,7 @@ end
 function _kernel_line_S!(kS, G::MappedKernels, T::_RingTable, lw::_LineWork, j, Δ, J, Kₚ, κ)
   Nr, K = G.Nr, G.K
   s, μr, μi = lw.s, lw.μr, lw.μi
-  W⁰, Πr, Πi = lw.W⁰, lw.Πr, lw.Πi
+  W⁰ = lw.W⁰
   rec, sums = lw.rec, lw.sums
   n = min(K, Kₚ + 2)
   nmax = min(K + 1, Kₚ + 3)
@@ -407,21 +427,8 @@ function _kernel_line_S!(kS, G::MappedKernels, T::_RingTable, lw::_LineWork, j, 
         end
       end
     end
-    if κ <= 2_NPOW
-      Jₛ = min(_NPOW, cld(κ, 2) + 1)
-      A, _ = _H0COEF
-      @simd ivdep for i = 1 : Nr
-        h0 = 0.0
-        for t = Jₛ : -1 : 0
-          h0 = muladd(h0, s[i], A[t + 1])
-        end
-        rec[i, 1] = h0 / W⁰[i, 1]
-      end
-    else
-      cheb, d = G.cheb, size(G.cheb, 2)
-      for i = 1 : Nr
-        rec[i, 1] = _chebval(cheb, 1, d, 2s[i] / G.smax - 1) / W⁰[i, 1]
-      end
+    @simd ivdep for i = 1 : Nr
+      rec[i, 1] = _agm_H0(s[i]) / W⁰[i, 1]       # (as in `_kernel_line!`)
     end
     for t = 1 : n + 1
       @simd ivdep for i = 1 : Nr
@@ -429,37 +436,34 @@ function _kernel_line_S!(kS, G::MappedKernels, T::_RingTable, lw::_LineWork, j, 
       end
     end
 
+    # s₀ = U + V by Horner's rule (as in `_kernel_line!`)
     kk = min(K, Kₚ + 1)
-    @simd ivdep for i = 1 : Nr
-      Πr[i, 1], Πi[i, 1] = 1.0, 0.0
-    end
-    for t = 2 : kk + 1
+    Cr, Ci = T.Cr, T.Ci
+    for c = 1 : 4
       @simd ivdep for i = 1 : Nr
-        Πr[i, t] = Πr[i, t - 1] * μr[i] - Πi[i, t - 1] * μi[i]
-        Πi[i, t] = Πr[i, t - 1] * μi[i] + Πi[i, t - 1] * μr[i]
+        sums[i, c] = 0.0
       end
     end
-
-    Cr, Ci = T.Cr, T.Ci
-    pr, pi = reim(G.phases[K + 1, j])
-    @simd ivdep for i = 1 : Nr
-      cr, ci = Cr[i, K + 1, Δ], Ci[i, K + 1, Δ]
-      sums[i, 1] = W⁰[i, 1] * (pr * cr - pi * ci)
-      sums[i, 2] = W⁰[i, 1] * (pr * ci + pi * cr)
-    end
-    for k = 1 : kk
+    for k = kk : -1 : 0
       mr, mi = reim(G.phases[K + 1 - k, j])
       qr, qi = reim(G.phases[K + 1 + k, j])
       @simd ivdep for i = 1 : Nr
+        ur, ui = μr[i], μi[i]
         c₋r, c₋i = Cr[i, K + 1 - k, Δ], Ci[i, K + 1 - k, Δ]
         c₊r, c₊i = Cr[i, K + 1 + k, Δ], Ci[i, K + 1 + k, Δ]
         a₋r, a₋i = mr * c₋r - mi * c₋i, mr * c₋i + mi * c₋r
         a₊r, a₊i = qr * c₊r - qi * c₊i, qr * c₊i + qi * c₊r
         h⁰ = W⁰[i, k + 1]
-        αr, αi = h⁰ * Πr[i, k + 1], h⁰ * Πi[i, k + 1]
-        sums[i, 1] += (αr * a₋r - αi * a₋i) + (αr * a₊r + αi * a₊i)
-        sums[i, 2] += (αr * a₋i + αi * a₋r) + (αr * a₊i - αi * a₊r)
+        x, y = sums[i, 1], sums[i, 2]
+        sums[i, 1], sums[i, 2] = x * ur - y * ui + h⁰ * a₋r, x * ui + y * ur + h⁰ * a₋i
+        h⁰ = k >= 1 ? h⁰ : 0.0
+        x, y = sums[i, 3], sums[i, 4]
+        sums[i, 3], sums[i, 4] = x * ur + y * ui + h⁰ * a₊r, -x * ui + y * ur + h⁰ * a₊i
       end
+    end
+    @simd ivdep for i = 1 : Nr
+      sums[i, 1] += sums[i, 3]
+      sums[i, 2] += sums[i, 4]
     end
 
     for i = 1 : Nr

@@ -284,6 +284,23 @@ let t = 2π .* (0 : 255) ./ 256
     end
     check("  start of the recurrences, dumbbell K̂_S, K̂_G vs Miller's: ",
           max(relerr(Ω₁.K̂_S, Ω₀.K̂_S), maximum(relerr(Ω₁.K̂_G[k], Ω₀.K̂_G[k]) for k in eachindex(Ω₀.K̂_G))), 1e-13)
+    # H⁺ from H⁰ upwards against its own backward recurrence
+    Ω₂ = try
+      PSH._HPLUS_UP[] = false
+      domain(dumbbell.(t), 20)
+    finally
+      PSH._HPLUS_UP[] = true
+    end
+    check("  H⁺ from H⁰, dumbbell K̂_G vs its recurrence: ",
+          maximum(relerr(Ω₁.K̂_G[k], Ω₂.K̂_G[k]) for k in eachindex(Ω₂.K̂_G)), 1e-12)
+  end
+  # The phases e^{2πi m/N} with the angle reduced exactly, for m up to 2K Nθ
+  let Nθ = 257
+    err = setprecision(BigFloat, 128) do
+      maximum(Float64(abs(PSH._cis_frac(2k * (j - 1), Nθ) - cispi(big(4) * k * (j - 1) / Nθ)))
+              for k = -128 : 128, j = 1 : Nθ)
+    end
+    check("  phases e^{2ikθⱼ} (M = 128): ", err, 4e-16)
   end
   # The kernels pair by pair (`_pair_kernel!`, KernelAbstractions on the CPU): in Float64 the operators of the default
   # build, in Float32 to its rounding
