@@ -295,6 +295,19 @@ let t = 2π .* (0 : 255) ./ 256
       check("  device transforms in $T (CPU backend), dumbbell K̂_S, K̂_G vs default: ",
             max(relerr(Ω.K̂_S, Ω₀.K̂_S), relerr(blk(Ω.K̂_G), blk(Ω₀.K̂_G))), tol)
     end
+    # some of the columns of each ring made on the host (`_host_columns!`): a fixed number, or balanced on the times
+    for (T, tol) in ((Float64, 1e-12), (Float32, 2e-6)), host in (5, :auto)
+      Ω = PSH._winslow_domain(γ, 16, 16; pairs=(T, PSH.KA.CPU()), transforms=:device, host_columns=host)
+      check("  host columns ($host) with device transforms in $T (CPU backend), dumbbell K̂_S, K̂_G vs default: ",
+            max(relerr(Ω.K̂_S, Ω₀.K̂_S), relerr(blk(Ω.K̂_G), blk(Ω₀.K̂_G))), tol)
+    end
+    let Ω = PSH._winslow_domain(γ, 16, 16; stokes=false, hermitian=true, pairs=(Float64, PSH.KA.CPU()),
+                                transforms=:device, host_columns=7),
+        Ωh = domain(γ, 16; operators=:laplace, hermitian=true)
+      check("  host columns, :laplace and hermitian, K̂_S vs default: ", relerr(Matrix(Ω.K̂_S), Matrix(Ωh.K̂_S)), 1e-12)
+    end
+    @test_throws ArgumentError PSH._winslow_domain(γ, 8, 8; pairs=(Float32, PSH.KA.CPU()), transforms=:host,
+                                                   host_columns=3)
   end
   @test_throws ArgumentError domain(pinwheel.(t), 8; precision=Float16)
   @test_throws ArgumentError domain(pinwheel.(t), 8; map=:conformal, precision=Float32)

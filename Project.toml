@@ -17,6 +17,12 @@ LinearOperators = "5c8ed15e-5a4c-59e4-a42b-c7e8811fb125"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
+[weakdeps]
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+
+[extensions]
+ProjectedSphericalHarmonicsMetalExt = "Metal"
+
 [compat]
 FINUFFT = "3.5.2"
 FMM3D = "2.1.0"
@@ -25,6 +31,7 @@ FFTL = "0.3.5"
 KernelAbstractions = "0.9.48, 0.10"
 LinearAlgebra = "1.12.0"
 LinearOperators = "2.11.0"
+Metal = "1"
 SparseArrays = "1.12.0"
 
 [extras]

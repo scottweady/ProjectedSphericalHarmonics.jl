@@ -94,6 +94,11 @@ operators are copied to the host at the end; on the CPU backend they are made in
 the operators are accurate to about 3e-7 on a GPU (1e-7 on the CPU) and capacitances to about 1e-6, in `Float32x2` to
 about 3e-14.
 
+`hybrid = true` (GPU backends only, experimental): the host makes some of the columns of each ring of sources itself,
+in `Float64`, while the device makes the others, the split balanced ring by ring on the measured times. On an Apple
+M4 Max it gains little (at best about 10%, for `Float32x2`): the host's columns cost about 2.5 times the device's in
+`Float32x2` and 14 times in `Float32`, and the host also makes the tables of the rings.
+
 `map = :conformal` chooses the conformal map, an older map kept for comparison. It should not be used: it is
 inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and uses the Winslow map.
 
@@ -106,7 +111,7 @@ inaccurate on elongated shapes. `map = :harmonic` is deprecated: it warns and us
     dense (moderate `M` only). For ellipses, use `ellipse`.
 """
 function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=false, operators::Symbol=:all,
-                precision::Type=Float64, backend=nothing)
+                precision::Type=Float64, backend=nothing, hybrid::Bool=false)
   operators ∈ (:all, :laplace) || throw(ArgumentError("operators must be :all or :laplace, not :$operators"))
   precision <: AbstractFloat && isbitstype(precision) && precision !== Float16 ||
     throw(ArgumentError("precision must be Float64, Float32 or a double-word type such as Float32x2, not $precision"))
@@ -116,7 +121,8 @@ function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=
     map = :winslow
   end
   pairs = precision !== Float64 || backend !== nothing ? (precision, something(backend, KA.CPU())) : nothing
-  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ; hermitian=hermitian, stokes=operators === :all, pairs=pairs)
+  map === :winslow && return _winslow_domain(γ, Mℓ, Mₘ; hermitian=hermitian, stokes=operators === :all, pairs=pairs,
+                                             host_columns=hybrid ? :auto : 0)
   hermitian && throw(ArgumentError("hermitian = true needs the Winslow map (map = :winslow)"))
   operators === :all || throw(ArgumentError("operators = :$operators needs the Winslow map (map = :winslow)"))
   pairs === nothing || throw(ArgumentError("precision and backend need the Winslow map (map = :winslow)"))
@@ -125,8 +131,9 @@ function domain(γ, Mℓ::Int, Mₘ::Int; map::Symbol=:winslow, hermitian::Bool=
 end
 
 domain(γ, M::Int; map::Symbol=:winslow, hermitian::Bool=false, operators::Symbol=:all, precision::Type=Float64,
-       backend=nothing) =
-  domain(γ, M, M; map=map, hermitian=hermitian, operators=operators, precision=precision, backend=backend)
+       backend=nothing, hybrid::Bool=false) =
+  domain(γ, M, M; map=map, hermitian=hermitian, operators=operators, precision=precision, backend=backend,
+         hybrid=hybrid)
 
 """
     boundary_samples(γ; tol=1e-14, nmax=8192) -> Vector{ComplexF64}
@@ -185,7 +192,7 @@ function _conformal_domain(γ, Mℓ, Mₘ)
 
 end
 
-function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=nothing, transforms=nothing)
+function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=nothing, transforms=nothing, host_columns=nothing)
 
   F = winslowmap(γ)
   D = disk(Mℓ, Mₘ)
@@ -206,7 +213,7 @@ function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=not
   df(x) = (∂(F, x), ∂̄(F, x))
   if !hermitian
     G = MappedKernels(D, dd, vec(J), Y, dw, even; name="Winslow map")
-    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[]; stokes=stokes, columns=_pair_columns(G, pairs, stokes, transforms))
+    K̂_S, _, K̂_G = _domain_operators(G, Y, dw, even, Int[]; stokes=stokes, columns=_pair_columns(G, pairs, stokes, transforms, host_columns))
     return Domain(D, F, df, z, dz, G, [], stokes ? G : nothing, K̂_S, [], K̂_G, nothing)
   end
 
@@ -216,12 +223,12 @@ function _winslow_domain(γ, Mℓ, Mₘ; hermitian=false, stokes=true, pairs=not
   n = length(even)
   if !stokes
     AS = zeros(ComplexF64, n, n)
-    _domain_operators(G, Y, dw, even, Int[]; out=(AS,), stokes=false, columns=_pair_columns(G, pairs, false, transforms))
+    _domain_operators(G, Y, dw, even, Int[]; out=(AS,), stokes=false, columns=_pair_columns(G, pairs, false, transforms, host_columns))
     return Domain(D, F, df, z, dz, G, [], nothing, _HermitianOperator(AS), [], nothing, nothing,
                   (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)
   end
   AS, AG = zeros(ComplexF64, n, n), zeros(ComplexF64, 2n, 2n)
-  _domain_operators(G, Y, dw, even, Int[]; columns=_pair_columns(G, pairs, true, transforms),
+  _domain_operators(G, Y, dw, even, Int[]; columns=_pair_columns(G, pairs, true, transforms, host_columns),
                     out=(AS, view(AG, 1 : n, 1 : n), view(AG, 1 : n, n + 1 : 2n), view(AG, n + 1 : 2n, n + 1 : 2n)))
   K̂_S, K̂_G = _HermitianOperator(AS), _hermitian_blocks(_HermitianOperator(AG))
   return Domain(D, F, df, z, dz, G, [], G, K̂_S, [], K̂_G, nothing, (IdDict{Any, Any}(), ReentrantLock()), D.w .* J)

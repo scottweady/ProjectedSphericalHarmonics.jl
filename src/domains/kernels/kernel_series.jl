@@ -40,8 +40,12 @@ end
 function _harmonic_chebyshev(K, smax; H=_harmonic_H, nH=_nH(K))
   for d in (16, 32, 64, 128, 256)
     θs = π .* ((0 : d) .+ 0.5) ./ (d + 1)
-    Hs = [H(K, smax * (1 + cos(θ)) / 2) for θ in θs]
-    cheb = [(m == 0 ? 1 : 2) / (d + 1) * sum(Hs[i][h] * cos(m * θs[i]) for i = 1 : d + 1) for h = 1 : nH, m = 0 : d]
+    Hs = Vector{Any}(undef, d + 1)              # (the series at the nodes, threaded)
+    Threads.@threads for i in eachindex(θs)
+      Hs[i] = H(K, smax * (1 + cos(θs[i])) / 2)
+    end
+    Hm = [Hs[i][h] for h = 1 : nH, i = 1 : d + 1]
+    cheb = Hm * [(m == 0 ? 1 : 2) / (d + 1) * cos(m * θs[i]) for i = 1 : d + 1, m = 0 : d]
     scale = maximum(abs, cheb)
     tail = maximum(abs, cheb[:, end - 1 : end])
     # The values carry rounding errors of about 1e-16 relative, so the coefficients level off there

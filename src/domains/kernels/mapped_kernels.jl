@@ -78,15 +78,20 @@ function MappedKernels(D, map, J, Y, dw, even; name="map")
 
   # The largest |μ| over all pairs: the interval of the interpolation. |μ| ≥ 1 for some pair: the expansion in
   # e^{2ikϕ} does not converge there (a fold)
-  μmax = zeros(N)
-  Threads.@threads for q = 1 : N
-    mws = _map_workspace(map)
-    for p = 1 : N
-      P, Q = _divdiff(map, p, q, ζ[p], ζ[q], mws)
-      μmax[q] = max(μmax[q], abs2(Q / P))
+  # (known already for an `_InverseDD` without a cut)
+  if map isa _InverseDD && isfinite(map.smax)
+    smax = map.smax
+  else
+    μmax = zeros(N)
+    Threads.@threads for q = 1 : N
+      mws = _map_workspace(map)
+      for p = 1 : N
+        P, Q = _divdiff(map, p, q, ζ[p], ζ[q], mws)
+        μmax[q] = max(μmax[q], abs2(Q / P))
+      end
     end
+    smax = maximum(μmax)
   end
-  smax = maximum(μmax)
   smax < 1 || throw(ArgumentError("the $name of γ is too deformed (|μ| = $(sqrt(smax)) ≥ 1 between two grid points): " *
                                   "use a less deformed curve or another map"))
   smax = max(smax * (1 + 1e-12), 1e-8)

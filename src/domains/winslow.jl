@@ -319,6 +319,7 @@ struct _InverseDD
   a::Vector{ComplexF64}                          # ∂ζ = h′ and ∂̄ζ = conj(g′) at z
   c::Vector{ComplexF64}
   cut::Tuple{Float64, Float64}
+  smax::Float64                                  # max |Q/P|² over the pairs without a cut (NaN with one)
 end
 
 @inline function _inverse_pq(T::_InverseDD, p, q)
@@ -351,17 +352,28 @@ function _InverseDD(F::WinslowMap, z::AbstractVector)
     h[i], g[i] = (Hξ + im * Hη) / 2, (Hξ - im * Hη) / 2
     a[i], c[i] = (Hξ′ + im * Hη′) / 2, (conj(Hξ′) + im * conj(Hη′)) / 2
   end
-  T = _InverseDD(z, h, g, a, c, (Inf, Inf))
+  T = _InverseDD(z, h, g, a, c, (Inf, Inf), NaN)
   m₀, m₁ = F.k + (1 - F.k) / 20, 1 - (1 - F.k) / 8
   N = length(z)
-  big = zeros(Bool, N)
+  # A cut if some |Q| > m₁|P|; without one, max |μ|² = max |Q/P|² is kept for `MappedKernels`. As Q/P = -C/conj(A)
+  # (`_inverse_pq`), |Q/P|² = |g(p) - g(q)|²/|h(p) - h(q)|² for p ≠ q, and |c|²/|a|² for p = q: the scan is over real
+  # arrays (SIMD), and stops at the first column q with a cut
+  hr, hi, gr, gi = real.(h), imag.(h), real.(g), imag.(g)
+  big = Threads.Atomic{Bool}(false)
+  smax = zeros(N)
   Threads.@threads for q = 1 : N
-    for p = 1 : N
-      P, Q = _inverse_pq(T, p, q)
-      abs(Q) > m₁ * abs(P) && (big[q] = true; break)
+    big[] && continue
+    hqr, hqi, gqr, gqi = hr[q], hi[q], gr[q], gi[q]
+    r = 0.0
+    @inbounds @simd for p = 1 : N
+      dhr, dhi, dgr, dgi = hr[p] - hqr, hi[p] - hqi, gr[p] - gqr, gi[p] - gqi
+      x = (dgr * dgr + dgi * dgi) / (dhr * dhr + dhi * dhi)
+      r = ifelse(p != q && x > r, x, r)
     end
+    smax[q] = r = max(r, abs2(c[q]) / abs2(a[q]))
+    r > m₁^2 && (big[] = true)
   end
-  return any(big) ? _InverseDD(z, h, g, a, c, (m₀, m₁)) : T
+  return big[] ? _InverseDD(z, h, g, a, c, (m₀, m₁), NaN) : _InverseDD(z, h, g, a, c, (Inf, Inf), maximum(smax))
 end
 
 function _TabulatedDD(F::WinslowMap, ζ, ZAB)
